@@ -7,7 +7,7 @@
 # Skipping must exit 0: master-deploy.sh calls this under set -e, and non-zero would abort the whole `all`.
 # The service definition comes from the pre-renumber AI-interface module; platform differences live in overlays.
 #
-# Usage: sudo -E bash ./deploy.sh {all|up|down|restart|status|logs}
+# Usage: bash ./deploy.sh {all|up|down|restart|status|logs}
 # =====================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -17,7 +17,7 @@ TIGER_LOG_PREFIX="TigerAI Ollama"
 source "${SCRIPT_DIR}/../../lib/common.sh"
 
 usage() {
-    echo "Usage: sudo -E bash $0 {all | up | down | restart | status | logs}"
+    echo "Usage: bash $0 {all | up | down | restart | status | logs}"
     echo "  all / up : start ollama (models in /var/lib/ollama)"
     echo "  down     : stop and remove the container (models are not touched)"
     echo "  restart  : down + up"

@@ -8,9 +8,10 @@
 # 平台差異一律走 TIGER_PLATFORM，compose 檔差異走
 #   docker-compose.base.yaml + docker-compose.<platform>.yaml。
 #
-# 用法：
-#   sudo TIGER_PLATFORM=amd bash master-deploy.sh all
-#   （或由 deployments/tiger-deploy.sh 偵測硬體後 export 再呼叫）
+# Usage:
+#   sudo bash master-deploy.sh host-setup [<module> [args...]]   administrator; root steps
+#   bash master-deploy.sh init && bash master-deploy.sh all      operator (docker group)
+#   (or called by deployments/tiger-deploy.sh, which detects the hardware and exports TIGER_PLATFORM)
 # =====================================================================
 
 # --- 0) 平台判定（必須在 source lib 之前，lib 會驗證這個變數）---------------
@@ -30,9 +31,9 @@ if [ -z "${TIGER_PLATFORM:-}" ]; then
     TIGER_PLATFORM=$(detect_platform)
 fi
 if [ -z "${TIGER_PLATFORM:-}" ]; then
-    echo "[Master ERROR] 無法判定 TIGER_PLATFORM（uname -m=$(uname -m)，且找不到 nvidia-smi / rocm-smi / /dev/kfd）。" >&2
-    # ${*:+ $*}：無參數時整段不展開，避免印出結尾多一個空格的指令
-    echo "               請明確指定：sudo TIGER_PLATFORM={amd|nvidia|arm64} bash $0${*:+ $*}" >&2
+    echo "[Master ERROR] Cannot determine TIGER_PLATFORM (uname -m=$(uname -m); no nvidia-smi / rocm-smi / /dev/kfd)." >&2
+    # ${*:+ $*}: expands to nothing without arguments, so the command has no trailing space
+    echo "               Set it explicitly: TIGER_PLATFORM={amd|nvidia|arm64} bash $0${*:+ $*} (host-setup / system / backup / restore need sudo)" >&2
     exit 1
 fi
 export TIGER_PLATFORM
@@ -43,11 +44,38 @@ TIGER_LOG_PREFIX="Master"
 # lib 會設定 set -Eeo pipefail / ERR trap / LOG / WARN / ERROR / tiger_compose
 # shellcheck source=lib/common.sh
 source "${SCRIPT_DIR}/lib/common.sh"
+# shellcheck source=lib/host-setup.sh
+source "${SCRIPT_DIR}/lib/host-setup.sh"
 
 cd "$SCRIPT_DIR" || exit 1
 
-# --- 1) 權限 -----------------------------------------------------------------
-[ "$(id -u)" -ne 0 ] && ERROR "Please run this script with sudo"
+# --- 1) Permissions ----------------------------------------------------------
+# host-setup / system / backup / restore need root (backup-tigerai.sh and restore-tigerai.sh
+# refuse to run without it); every other action runs as the operator and only needs a working docker.
+require_root() {
+    [ "$(id -u)" -eq 0 ] || ERROR "'$1' needs root: sudo bash $0 $1"
+}
+
+require_docker() {
+    command -v docker >/dev/null 2>&1 \
+        || ERROR "docker not found — this host has not run host-setup yet. Ask an administrator to run: sudo bash $0 host-setup"
+    docker info >/dev/null 2>&1 && return 0
+    ERROR "$(id -un) cannot use docker (docker info failed). After being added to the docker group, log out and in again (or newgrp docker); if the daemon is not running: sudo systemctl start docker."
+}
+
+case "${1:-}" in
+    host-setup|system|backup|restore) require_root "$1" ;;
+    pre-deploy|all|restart|app|status|check|clean) require_docker ;;
+esac
+# Run under sudo, the deploy still works, but whatever is not handed to the operator
+# (for example the Docling build) is left owned by root.
+case "${1:-}" in
+    all|app|restart)
+        if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+            WARN "'$1' does not need root; run it as the operator without sudo (bash $0 $1), or files it creates stay owned by root."
+        fi
+        ;;
+esac
 
 # --- 2) 部署順序 -------------------------------------------------------------
 # 三平台共用同一份清單，這裡刻意不做任何平台篩選。
@@ -62,8 +90,10 @@ cd "$SCRIPT_DIR" || exit 1
 #
 # ⚠️ run_step 的呼叫沒有 `|| true`，配上 set -Eeo pipefail：模組回非 0 會中斷
 #    整條 all。所以「平台不適用」必須 exit 0，只有「真的失敗」才回非 0。
+#
+# Phase 00 needs root and is not listed: host-setup / system call it through
+# TIGER_HOST_SETUP_00 (lib/host-setup.sh).
 DEPLOY_STEPS=(
-    "00-system-setup-gpu-driver-and-docker"
     "01-infra-webssh-portainer"
     "02-database-postgres-pgadmin"
     # Entries are the directory holding deploy.sh; "03-ai-core" alone has none and would only WARN and skip.
@@ -88,21 +118,24 @@ DEPLOY_STEPS=(
 VALIDATION_MODULE_DIR="$SCRIPT_DIR/07-validation-stack"
 
 usage() {
-    echo "Usage: sudo $0 {init | pre-deploy | all | restart | system | app | status | check | backup | restore | clean}"
+    echo "Usage: sudo bash $0 {host-setup [<module>] | system | backup | restore}"
+    echo "       bash $0 {init | pre-deploy | all | restart | app | status | check | clean}"
     echo ""
-    echo "  init   : [Mandatory] Hardware assessment; if the GPU driver is not ready, installs it"
-    echo "           first and asks for a reboot, then re-run init"
-    echo "           (exit code 10 means: driver installed, reboot required)"
+    echo "  host-setup [<module>]: [root] Host steps. No module: Phase 00 first"
+    echo "           (exit 10 = driver installed, reboot and re-run), then every <module>/host-setup.sh."
+    echo "           With a module: only that module's host-setup.sh. Writes ${TIGER_HOST_SETUP_STAMP_DIR}/<module>"
+    echo "  system : [root] Phase 00 only (GPU driver + Docker); same exit 10 contract as host-setup"
+    echo "  init   : [Mandatory] Hardware assessment (00-pre-flight-advisor). Needs Phase 00's"
+    echo "           host-setup stamp: on a new machine run host-setup first"
     echo "  pre-deploy: Run every module's pre-deploy.sh only (checks only; deploys nothing; reports all missing secrets at once)"
-    echo "  all    : Execute full deployment (Phase 00 → 10)"
+    echo "  all    : Full deployment (Phase 01 → 10, then the cron jobs); no longer runs Phase 00"
     echo "           (all/app/restart run pre-deploy first and deploy nothing if any item is missing)"
     echo "  restart: Re-run every migrated module with its 'restart' action"
-    echo "  system : Execute Phase 00 system initialization (GPU driver + Docker)"
-    echo "  app    : Execute App layer deployment (Phase 01-10 + 99)"
+    echo "  app    : App layer deployment (Phase 01 → 10, no cron jobs)"
     echo "  status : Check all container status"
     echo "  check  : Execute system-wide health check (delegates to 07-validation-stack)"
-    echo "  backup : Execute system-wide data backup"
-    echo "  restore: Execute system-wide data restore"
+    echo "  backup : [root] Execute system-wide data backup"
+    echo "  restore: [root] Execute system-wide data restore"
     echo "           restore [-y] <backup_date_folder> {all | db | data}"
     echo "           (no arguments lists the available backups and exits non-zero)"
     echo "  clean  : Stop and remove all Compose managed containers"
@@ -111,12 +144,10 @@ usage() {
 }
 
 # --- 3) 資料根目錄 -----------------------------------------------------------
-# 三份舊腳本這裡不一致（amd 是 ${SUDO_USER:-${USER:-wrt}}，另兩份是
-# ${SUDO_USER:-wrt}）。取 amd 的版本：非 sudo 情境下 $USER 比硬編 wrt 正確。
+# Under sudo the operator is SUDO_USER; as a plain account it is yourself.
 REAL_USER="${SUDO_USER:-${USER:-wrt}}"
 BASE_DIR="${BASE_DIR:-/home/wrt/TigerAI}"
-mkdir -p "$BASE_DIR"
-chown "$REAL_USER":"$REAL_USER" "$BASE_DIR"
+# Created and chown'ed by host-setup; the deploy only checks the owner in pre-deploy.
 
 # --- 4) 硬體調校參數 ---------------------------------------------------------
 # tiger-tuning.env 已由 lib/common.sh 的 tiger_load_env 匯入（若存在）。
@@ -163,14 +194,14 @@ run_step() {
 
     LOG ">>> Processing module: $folder (platform=$TIGER_PLATFORM, action=$action)"
     if [ -f "$folder/deploy.sh" ]; then
-        ( cd "$folder" && sudo -E bash ./deploy.sh "$action" ${extra[@]+"${extra[@]}"} )
+        ( cd "$folder" && bash ./deploy.sh "$action" ${extra[@]+"${extra[@]}"} )
     elif [ -f "$folder/docker-compose.base.yaml" ]; then
         WARN "$folder has no deploy.sh — falling back to tiger_compose"
         # 這條 fallback 只把 action 對應成 compose 指令，接不住額外參數。
         # 靜默丟掉會讓 `restore <date>` 之類的呼叫看起來成功卻沒帶到參數，所以出聲。
         # 用 if 而不是 `[ … ] && WARN …`：後者在條件不成立時整句回 1，而 set -e
         # 只有在它是函式／分支的**最後一句**時才會把那個 1 當成 run_step 的回傳值
-        # 並中止呼叫端；夾在中間則無害（本檔第 49、125 行就是安全的同型寫法）。
+        # 並中止呼叫端；夾在中間則無害。
         # 改用 if 是為了不依賴這個位置關係 —— 日後有人在後面插入程式碼、讓它變成
         # 最後一句時，不會突然多出一條路徑會中止整個部署。
         if [ "${#extra[@]}" -gt 0 ]; then
@@ -199,9 +230,43 @@ run_step() {
 # Exit codes of each module's pre-deploy.sh: 0 all set / 1 something missing /
 # anything else = the check itself could not run. Every module is checked before
 # reporting, and if anything is missing no module is deployed at all.
+#
+# BASE_DIR must be REAL_USER:<same-named group> (as host_setup_base_dir sets it); missing
+# or wrong prints [MISSING] and returns 1; an unknown account is an ERROR.
+check_base_dir() {
+    local uid gid have
+    # Logged in as root directly the operator is unknown: only check that it exists.
+    if [ "$REAL_USER" = root ]; then
+        [ ! -d "$BASE_DIR" ] || return 0
+        printf '[MISSING] master/BASE_DIR — %s does not exist\n' "$BASE_DIR"
+        printf '    log in as the operator, then: sudo bash %s host-setup\n' "${SCRIPT_DIR}/master-deploy.sh"
+        return 1
+    fi
+    uid="$(id -u "$REAL_USER" 2>/dev/null)" && gid="$(getent group "$REAL_USER" | cut -d: -f3)" && [ -n "$gid" ] \
+        || ERROR "Cannot find the account ${REAL_USER} or its same-named group — cannot check the owner of ${BASE_DIR}."
+    if [ ! -d "$BASE_DIR" ]; then
+        have="does not exist"
+    else
+        have="$(stat -c '%u:%g' "$BASE_DIR")" || ERROR "stat ${BASE_DIR} failed."
+        [ "$have" != "${uid}:${gid}" ] || return 0
+        have="is owned by ${have}, should be ${uid}:${gid} (${REAL_USER})"
+    fi
+    printf '[MISSING] master/BASE_DIR — %s %s\n' "$BASE_DIR" "$have"
+    printf '    sudo bash %s host-setup\n' "${SCRIPT_DIR}/master-deploy.sh"
+    return 1
+}
+
 run_predeploy_all() {
     local f mod rc bad=0
     LOG "pre-deploy checks"
+    check_base_dir || bad=$((bad + 1))
+    # all no longer runs Phase 00, so a host that never ran host-setup is stopped here.
+    rc=0; tiger_host_setup_check "$SCRIPT_DIR" "$TIGER_HOST_SETUP_00" || rc=$?
+    case "$rc" in
+        0) ;;
+        1) bad=$((bad + 1)) ;;
+        *) ERROR "Cannot check the ${TIGER_HOST_SETUP_00} host-setup stamp (exit ${rc}) — aborting; nothing was deployed." ;;
+    esac
     # The glob expands in directory-name order. Keep it that way: a future module
     # that depends on an earlier one's output relies on this order.
     for f in "$SCRIPT_DIR"/*/pre-deploy.sh; do
@@ -218,55 +283,110 @@ run_predeploy_all() {
     if [ "$bad" -gt 0 ]; then
         RULE
         echo -e "${RED}[Master FATAL]${NC} ${bad} module(s) have missing items — nothing was deployed. Fix every [MISSING] item above, then confirm with:" >&2
-        echo "    sudo $0 pre-deploy" >&2
+        echo "    bash $0 pre-deploy" >&2
         RULE
         exit 1
     fi
     LOG "pre-deploy checks all passed."
 }
 
+# --- 5.6) host-setup ---------------------------------------------------------
+# Phase 00's exit-code contract (the driver-ready decision lives only in 00);
+# change this number together with 00's deploy.sh.
+TIGER_RC_REBOOT=10
+
+# 0 = Phase 00 finished and the driver was already ready (stamp written);
+# 10 = driver just installed, reboot needed (no stamp written).
+run_host_setup_00() {
+    local ver rc=0
+    ver="$(tiger_host_setup_version "$(tiger_host_setup_src "$SCRIPT_DIR" "$TIGER_HOST_SETUP_00")")" \
+        || ERROR "Cannot read HOST_SETUP_VERSION of ${TIGER_HOST_SETUP_00} — the checkout is incomplete."
+    run_step "$TIGER_HOST_SETUP_00" || rc=$?
+    [ "$rc" -ne "$TIGER_RC_REBOOT" ] || return "$TIGER_RC_REBOOT"
+    [ "$rc" -eq 0 ] || exit "$rc"
+    tiger_host_setup_stamp_write "$TIGER_HOST_SETUP_00" "$ver" \
+        || ERROR "Cannot write ${TIGER_HOST_SETUP_STAMP_DIR}/${TIGER_HOST_SETUP_00}"
+}
+
+run_host_setup_module() {
+    local mod="$1" ver; shift
+    ver="$(tiger_host_setup_version "$(tiger_host_setup_src "$SCRIPT_DIR" "$mod")")" \
+        || ERROR "Cannot read HOST_SETUP_VERSION of ${mod}/host-setup.sh (it needs one line HOST_SETUP_VERSION=<positive integer>)."
+    LOG ">>> host-setup: ${mod}"
+    ( cd "$mod" && bash ./host-setup.sh "$@" )
+    tiger_host_setup_stamp_write "$mod" "$ver" || ERROR "Cannot write ${TIGER_HOST_SETUP_STAMP_DIR}/${mod}"
+}
+
+# Done with or without a module: module host-setups mkdir -p as root, and a missing
+# BASE_DIR would otherwise be created owned by root.
+host_setup_base_dir() {
+    local op="$TIGER_HOST_SETUP_OPERATOR"
+    mkdir -p "$BASE_DIR" || ERROR "Cannot create ${BASE_DIR}."
+    chown "$op":"$op" "$BASE_DIR" || ERROR "Cannot hand ${BASE_DIR} to ${op} (a same-named group must exist)."
+}
+
+# The only place that prints the reboot steps (shared by host-setup and system).
+# $1 = the action to re-run after the reboot.
+reboot_required() {
+    WARN "──────────────────────────────────────────────"
+    WARN " Driver installed. A reboot is REQUIRED."
+    WARN "   1) sudo reboot"
+    WARN "   2) sudo bash $0 $1"
+    WARN "   3) as the operator: bash $0 init && bash $0 all"
+    WARN "──────────────────────────────────────────────"
+    exit "$TIGER_RC_REBOOT"
+}
+
+host_setup() {
+    # A trailing slash from tab completion (08-backup-recovery/) names the same module.
+    local mod="${1%/}" f rc=0
+    TIGER_HOST_SETUP_OPERATOR="$(tiger_host_setup_operator)" \
+        || ERROR "Cannot tell the operator account (SUDO_USER is empty or root) — log in as the operator and use sudo; do not log in as root directly."
+    export TIGER_HOST_SETUP_OPERATOR
+    host_setup_base_dir
+    if [ -z "$mod" ] || [ "$mod" = "$TIGER_HOST_SETUP_00" ]; then
+        run_host_setup_00 || rc=$?
+        [ "$rc" -ne "$TIGER_RC_REBOOT" ] || reboot_required "host-setup${mod:+ $mod}"
+        if [ -z "$mod" ]; then
+            for f in "$SCRIPT_DIR"/[0-9]*/host-setup.sh; do
+                [ -f "$f" ] || continue
+                run_host_setup_module "$(basename "$(dirname "$f")")"
+            done
+        fi
+    else
+        _tiger_host_setup_mod_ok "$mod" && [ -f "$SCRIPT_DIR/$mod/host-setup.sh" ] \
+            || ERROR "Module ${mod} has no host-setup.sh (a module is a directory name under compose-stack/)."
+        shift
+        run_host_setup_module "$mod" "$@"
+    fi
+    LOG "host-setup completed."
+}
+
 # --- 6) Actions --------------------------------------------------------------
 case "${1:-}" in
     init)
-        # ⚠️ 「GPU 驅動就緒了沒」的判斷**只有這一份**。呼叫端（deployments/
-        #    tiger-deploy.sh）不重寫一次 nvidia-smi / rocm-smi 偵測，只認下面的
-        #    退出碼 —— 否則同一個判斷會散在兩個檔案，改一邊忘一邊。
-        #
-        # 驅動還沒好 → 先裝驅動（冪等），提示 reboot 後再跑一次 init
-        if ! nvidia-smi >/dev/null 2>&1 && ! rocm-smi >/dev/null 2>&1; then
-            run_step "${DEPLOY_STEPS[0]}"
-            # ⚠️ 「reboot 之後該做什麼」的指引**只印在這裡一處**，而且必須同時涵蓋
-            #    兩種入口（本檔可以被 deployments/tiger-deploy.sh 呼叫，也可以被直接
-            #    執行 —— 後者是 usage() 標為 [Mandatory] 的文件化入口）。
-            #    呼叫端不再印自己的版本：兩則訊息同時出現只會讓操作者不知道聽誰的。
-            WARN "──────────────────────────────────────────────"
-            WARN " Driver installed. A reboot is REQUIRED."
-            WARN " 重開機後，依你剛才使用的入口擇一："
-            WARN "   [A] 用 tiger-deploy.sh 部署的 → 只要這一條（它會自己先跑 init）"
-            WARN "         1) sudo reboot"
-            WARN "         2) sudo bash deployments/tiger-deploy.sh all"
-            WARN "   [B] 直接跑 master-deploy.sh 的 → init 之後再 all"
-            WARN "         1) sudo reboot"
-            WARN "         2) sudo bash master-deploy.sh init"
-            WARN "         3) sudo bash master-deploy.sh all"
-            WARN " 只照你自己那一條做，不要兩條都做。"
-            WARN "──────────────────────────────────────────────"
-            # 退出碼 10 = 「驅動已安裝，需要 reboot 後重跑 init」。
-            # 刻意不回 0：0 與「驅動本來就好、advisor 也跑完了、可以往下部署」
-            # 完全無法區分，呼叫端只好自己再偵測一次驅動 —— 那正是要避免的重複。
-            # 改這個數字要同步 deployments/tiger-deploy.sh 的 RC_REBOOT_REQUIRED。
-            exit 10
-        fi
-
-        # 驅動已就緒 → 再跑一次 system setup（冪等），然後跑 GPU-aware advisor
-        run_step "${DEPLOY_STEPS[0]}"
+        # Run as root it would leave a tiger-tuning.env the operator cannot change.
+        [ "$(id -u)" -ne 0 ] || ERROR "init does not need root; run it as the operator: bash $0 init (drivers / Docker: sudo bash $0 host-setup)"
+        # Phase 00 writes its stamp only when the driver is ready: without it the advisor
+        # would print GPU Type: Unknown, so stop first.
+        rc=0; tiger_host_setup_check "$SCRIPT_DIR" "$TIGER_HOST_SETUP_00" || rc=$?
+        case "$rc" in
+            0) ;;
+            1) ERROR "Drivers / Docker are not installed yet, or not rebooted after installing — ask an administrator to run sudo bash $0 host-setup (exit 10: reboot and re-run it), then run init." ;;
+            *) ERROR "Cannot check the ${TIGER_HOST_SETUP_00} host-setup stamp (exit ${rc})." ;;
+        esac
         LOG "GPU driver active — running hardware advisor..."
         run_step "00-pre-flight-advisor"
         ;;
     pre-deploy)
         run_predeploy_all
         ;;
+    host-setup)
+        host_setup "${@:2}"
+        ;;
     all)
+        # Transition notice: the old all ran Phase 00; after the upgrade that step is host-setup only.
+        WARN "all no longer installs the GPU driver / Docker (Phase 00) — an administrator runs that: sudo bash $0 host-setup"
         run_predeploy_all
         for step in "${DEPLOY_STEPS[@]}"; do
             run_step "$step"
@@ -291,8 +411,6 @@ case "${1:-}" in
         #    模組內部的檔案佈局由模組自己解析，master 不該知道，也就不會過期。
         LOG "Setting up MQTT Device Monitor cron jobs (@reboot)..."
         run_step "06-rag-stack-docling-qdrant-mosquitto" cron
-
-        WARN "If this is the first run of Phase 00, please reboot: sudo reboot"
         ;;
     restart)
         run_predeploy_all
@@ -302,12 +420,13 @@ case "${1:-}" in
         LOG "Stack restart mission completed"
         ;;
     system)
-        run_step "00-system-setup-gpu-driver-and-docker"
+        rc=0; run_host_setup_00 || rc=$?
+        [ "$rc" -ne "$TIGER_RC_REBOOT" ] || reboot_required system
         LOG "System initialization completed"
         ;;
     app)
         run_predeploy_all
-        for step in "${DEPLOY_STEPS[@]:1}"; do
+        for step in "${DEPLOY_STEPS[@]}"; do
             run_step "$step"
         done
         LOG "App layer deployment commands sent"
@@ -331,8 +450,8 @@ case "${1:-}" in
         # 把「找不到就報錯」變成「永遠找不到」。路徑解析交給模組自己。
         #
         # `$1` 是動作本身（backup / restore），`${@:2}` 是要交給模組的參數，例如
-        #     sudo master-deploy.sh restore 20260202_120000 all
-        #     sudo master-deploy.sh restore -y 20260202_120000 db
+        #     sudo bash master-deploy.sh restore 20260202_120000 all
+        #     sudo bash master-deploy.sh restore -y 20260202_120000 db
         # 由 run_step 透傳到 08 的 deploy.sh，再由該模組決定交給誰。
         # 08 目前的 backup action 不吃參數（多給的會被忽略），restore 則需要；
         # 兩個動作都轉發只是讓語意一致。
@@ -346,11 +465,11 @@ case "${1:-}" in
     clean)
         WARN "Stopping and removing application containers..."
         # 反向（99 → 01）關閉，讓相依服務先停
-        for (( i=${#DEPLOY_STEPS[@]}-1; i>=1; i-- )); do
+        for (( i=${#DEPLOY_STEPS[@]}-1; i>=0; i-- )); do
             step=${DEPLOY_STEPS[$i]}
             [ -d "$step" ] || continue
             if [ -f "$step/deploy.sh" ]; then
-                ( cd "$step" && sudo -E bash ./deploy.sh down ) || true
+                ( cd "$step" && bash ./deploy.sh down ) || true
             elif [ -f "$step/docker-compose.base.yaml" ]; then
                 (
                     # shellcheck disable=SC2034  # tiger_compose 於呼叫時讀取
@@ -362,11 +481,9 @@ case "${1:-}" in
         LOG "Cleanup completed"
         ;;
     *)
-        # 未知動作（含無參數）一律以非 0 退出 —— fail-closed。
-        # deployments/tiger-deploy.sh 是泛用轉發（不驗證動作名稱，直接
-        # `exec bash master-deploy.sh "$@"`），所以本檔的退出碼就是它的退出碼。
-        # 若這裡回 0，`tiger-deploy.sh check` 打錯成別的字時只會印 usage 卻回 0，
-        # 看起來像健康檢查通過了 —— 那是最糟的靜默 fail-open。
+        # Unknown actions (and no action) always exit non-zero — fail-closed: a caller
+        # that mistypes an action must not see success. deployments/tiger-deploy.sh only
+        # forwards host-setup (exec, so this exit code is its exit code) and runs init itself.
         #
         # `case "${1:-}"` 讓「無參數」也落到這一支：目前沒有 help/-h 這種
         # 「明示求助」的動作，所以所有走到 usage() 的路徑都是「你沒給我有效動作」，

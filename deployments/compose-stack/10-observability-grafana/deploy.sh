@@ -26,7 +26,7 @@ TIGER_LOG_PREFIX="TigerAI Observability"
 source "${SCRIPT_DIR}/../lib/common.sh"
 
 usage() {
-    echo "Usage: sudo $0 {all | down | restart}"
+    echo "Usage: bash $0 {all | down | restart}"
     exit 1
 }
 

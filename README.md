@@ -57,23 +57,28 @@ nano .env
 The three examples are kept separate on purpose: the platforms define
 different keys, and some keys must be absent rather than empty.
 
-### 3. Hardware calibration (recommended)
+### 3. Host setup (administrator, once per host)
 
 ```bash
-sudo -E bash deployments/tiger-deploy.sh
+# Run with sudo from the account that will operate the stack: it becomes the operator (SUDO_USER)
+sudo bash deployments/compose-stack/master-deploy.sh host-setup
 ```
 
-This detects your hardware, exports `TIGER_PLATFORM`, and writes a tuning
-profile to `tiger-tuning.env`.
+Installs the GPU driver and Docker, adds the operator to the `docker` group, and
+runs every module's root steps (data directories, the daily backup job, linger for
+the monitor). Exit code `10` means the driver was just installed: reboot and run it
+again. Log out and back in afterwards so the `docker` group takes effect.
+On a fresh host the platform may not be detectable yet (no driver): set it, e.g.
+`sudo TIGER_PLATFORM=nvidia bash deployments/compose-stack/master-deploy.sh host-setup`.
 
-### 4. Deploy
+### 4. Calibrate and deploy (operator, no sudo)
 
 ```bash
-# Full deployment (all phases)
-sudo -E bash deployments/compose-stack/master-deploy.sh all
+# init = hardware calibration (writes tiger-tuning.env); all = Phase 01 → 10, then the cron jobs
+bash deployments/compose-stack/master-deploy.sh init && bash deployments/compose-stack/master-deploy.sh all
 
 # Or deploy an individual phase — set the platform yourself
-TIGER_PLATFORM=nvidia sudo -E bash \
+TIGER_PLATFORM=nvidia bash \
   deployments/compose-stack/02-database-postgres-pgadmin/deploy.sh all
 ```
 
@@ -81,10 +86,15 @@ TIGER_PLATFORM=nvidia sudo -E bash \
 unset it stops with an error rather than picking one, because guessing wrong
 pulls the wrong GPU image.
 
+`bash deployments/tiger-deploy.sh` does the same calibration with platform
+detection (`sudo bash deployments/tiger-deploy.sh host-setup` for the
+administrator step). Upgrading a host deployed as root before v6.0.0: follow
+[docs/v6.0.0/RELEASE-NOTE.md](docs/v6.0.0/RELEASE-NOTE.md) first.
+
 ### 5. Verify
 
 ```bash
-sudo -E bash deployments/compose-stack/master-deploy.sh test
+bash deployments/compose-stack/master-deploy.sh check
 ```
 
 ---

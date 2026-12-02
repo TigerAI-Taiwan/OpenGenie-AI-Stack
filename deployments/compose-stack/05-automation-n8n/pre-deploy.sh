@@ -7,8 +7,9 @@
 # real values, and — only when N8N_AI_ASSISTANT_ENABLED is true (the default) —
 # the three sandbox keys.
 # COMPOSE_PROFILES must not be set at all (it would bypass that switch).
+# Also checks the owners of the data directories (created by host-setup.sh).
 # Read-only: writes nothing and never calls docker.
-# Exit codes: 0 all set / 1 something is missing
+# Exit codes: 0 all set / 1 something is missing / 2 the check could not run (the operator's uid is unknown)
 # Output: one `[MISSING] 05-automation-n8n/<name> — <reason>` per missing item,
 #         followed by indented guidance; the last line is
 #         `PRE-DEPLOY 05-automation-n8n: N missing`.
@@ -20,10 +21,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 TIGER_LOG_PREFIX="Phase-05"
 # shellcheck source=../lib/common.sh
 source "${SCRIPT_DIR}/../lib/common.sh"
+# shellcheck source=../lib/host-setup.sh
+source "${SCRIPT_DIR}/../lib/host-setup.sh"
 MOD="05-automation-n8n"
 ENV_FILE="${TIGER_STACK_DIR}/.env"
 # Same default as deploy.sh and the compose volume.
 N8N_DIR="${N8N_DIR:-/home/wrt/TigerAI/node/n8n}"
+FILES_DIR="${FILES_DIR:-/home/wrt/TigerAI/node/n8n/files}"
 
 missing=0
 # Same defaults as deploy.sh; printed into the fix commands below.
@@ -53,6 +57,7 @@ if is_placeholder "${N8N_ENCRYPTION_KEY:-}"; then
         printf '    # n8n has already run on this host: reuse the encryptionKey in %s/config. Do NOT generate a new key —\n' "$N8N_DIR"
         printf '    #   n8n either refuses to start or every existing credential becomes undecryptable.\n'
         printf '    #   Put it into N8N_ENCRYPTION_KEY in %s (delete the line from %s/.env if it is there — it overrides the stack .env).\n' "$ENV_FILE" "$SCRIPT_DIR"
+        # config belongs to uid 1000 and the operator cannot read it, so the hint reads it with sudo by hand.
         printf '    sudo grep -o '"'"'"encryptionKey":[[:space:]]*"[^"]*"'"'"' "%s/config"\n' "$N8N_DIR"
         printf '    # If that key is the literal CHANGE_ME: n8n 2.x cannot change its key in place. Do not just edit .env — n8n then refuses to start\n'
         printf '    #   ("Deployment key '"'"'signing.hmac'"'"' cannot be read with this instance encryption key": the deployment_key table is encrypted with the old key).\n'
@@ -111,7 +116,7 @@ if [ -n "${COMPOSE_PROFILES:-}" ]; then
     printf '    # Delete the line from the stack .env and from %s/.env (it overrides the stack .env) if it is there:\n' "$SCRIPT_DIR"
     printf '    sed -i '"'"'/^COMPOSE_PROFILES=/d'"'"' "%s"\n' "$ENV_FILE"
     printf '    if [ -f "%s/.env" ]; then sed -i '"'"'/^COMPOSE_PROFILES=/d'"'"' "%s/.env"; fi\n' "$SCRIPT_DIR" "$SCRIPT_DIR"
-    printf '    # If it is exported in your shell instead (sudo -E passes it on): unset COMPOSE_PROFILES\n'
+    printf '    # If it is exported in your shell instead (the deploy inherits it): unset COMPOSE_PROFILES\n'
 fi
 
 # --- SearXNG secret and AI Assistant sandbox keys ----------------------------
@@ -145,6 +150,45 @@ if is_true "${N8N_AI_ASSISTANT_ENABLED:-true}"; then
     done
     [ -z "${sb_missing:-}" ] ||
         printf '    # No sandbox (privileged DinD) wanted? Set N8N_AI_ASSISTANT_ENABLED=false in %s and none of the three is needed\n' "$ENV_FILE"
+fi
+
+# Data directories: the container writes as uid 1000; N8N_DIR's parent belongs to the operator.
+# Missing or wrongly owned points at host-setup.
+dir_miss() {
+    missing=$((missing + 1))
+    printf '[MISSING] %s/%s — %s\n' "$MOD" "$1" "$2"
+    printf '    sudo bash %s/master-deploy.sh host-setup %s\n' "$TIGER_STACK_DIR" "$MOD"
+}
+# Normalised as host-setup does (.. and // removed, symlinks kept), so both use the same parent.
+N8N_DIR="$(realpath -ms -- "$N8N_DIR")"; FILES_DIR="$(realpath -ms -- "$FILES_DIR")"
+for d in "$N8N_DIR" "$FILES_DIR"; do
+    if _note="$(tiger_dir_link_note "$d" 1000:1000)"; then
+        # host-setup leaves a symlink and its target alone, so pointing at it would not help.
+        if [ -n "$_note" ]; then
+            missing=$((missing + 1))
+            printf '[MISSING] %s/data-dir — %s\n' "$MOD" "$_note"
+        fi
+    elif [ ! -d "$d" ] && _note="$(tiger_dir_blocked_note "${SUDO_USER:-$(id -un)}" "$d")"; then
+        missing=$((missing + 1))
+        printf '[MISSING] %s/data-dir — %s\n' "$MOD" "$_note"
+    elif [ ! -d "$d" ]; then
+        dir_miss data-dir "$d does not exist"
+    elif [ "$(stat -L -c %u:%g "$d")" != 1000:1000 ]; then
+        dir_miss data-dir "$d is owned by $(stat -L -c %u:%g "$d"); the n8n container (1000:1000) cannot write to it"
+    fi
+done
+parent="$(dirname "$N8N_DIR")"
+# Run as root directly (no SUDO_USER) the operator is unknown: only check that it exists.
+op="${SUDO_USER:-$(id -un)}"
+if [ ! -d "$parent" ]; then
+    dir_miss parent-dir "$parent does not exist"
+elif [ "$op" != root ]; then
+    if ! op_uid="$(id -u "$op" 2>/dev/null)"; then
+        printf '[%s] cannot find the uid of the operator account %s; cannot check the owner of %s\n' "$MOD" "$op" "$parent" >&2
+        exit 2
+    fi
+    [ "$(stat -L -c %u "$parent")" = "$op_uid" ] ||
+        dir_miss parent-dir "$parent is owned by uid $(stat -L -c %u "$parent"), not the operator $op ($op_uid)"
 fi
 
 printf 'PRE-DEPLOY %s: %d missing\n' "$MOD" "$missing"

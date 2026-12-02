@@ -65,9 +65,12 @@ Before submitting, verify your changes on each platform you can reach. There
 is one stack; the platform is selected by `TIGER_PLATFORM`:
 
 ```bash
-TIGER_PLATFORM=amd    sudo -E bash deployments/compose-stack/master-deploy.sh all
-TIGER_PLATFORM=nvidia sudo -E bash deployments/compose-stack/master-deploy.sh all
-TIGER_PLATFORM=arm64  sudo -E bash deployments/compose-stack/master-deploy.sh all
+# once per host, as the administrator (root steps; exit 10 = reboot and re-run)
+sudo TIGER_PLATFORM=amd bash deployments/compose-stack/master-deploy.sh host-setup
+# then as the operator (docker group), no sudo
+TIGER_PLATFORM=amd    bash deployments/compose-stack/master-deploy.sh all
+TIGER_PLATFORM=nvidia bash deployments/compose-stack/master-deploy.sh all
+TIGER_PLATFORM=arm64  bash deployments/compose-stack/master-deploy.sh all
 ```
 
 If you cannot test on real hardware, at minimum confirm the compose files

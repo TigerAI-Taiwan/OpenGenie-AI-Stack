@@ -30,7 +30,6 @@
 #   「linux-modules-extra 與 amdgpu.ko 的 flavour 差異」 哪些 flavour 沒有這個套件
 #   「amdgpu-dkms 與 kernel 版本的綁定關係」 為什麼綁世代、實測到的兩個編譯錯誤
 #   「版本比對的 epoch 陷阱」 dpkg epoch 讓 sort -V 全盤倒向 no-dkms 的完整推導
-#   「usermod 加到的是 root」 sudo 下 $USER 是 root 的既有問題與另案方向
 #   「/etc/sysctl.conf 的生效機制與時序」 誰在開機時讀它、為什麼贏過 10-map-count.conf
 #   「kfd udev 規則為什麼放在 [4/5]」 三件事併一步、不拆進 install_rocm() 的理由
 #   「70-kfd.rules 的實際增量」 相對發行版預設規則，我們只多了 TAG+="uaccess"
@@ -310,14 +309,10 @@ install_docker_amd() {
         LOG "✅ Docker 安裝完成"
     fi
 
-    # ⚠️ 這行刻意放在守衛**外面**（nvidia 的對應行在守衛裡面）——
-    #    render 群組是 AMD 專屬的必要條件：configure_gpu_power() 寫的 kfd udev 規則
-    #    設 GROUP="render"，使用者不在該群組就完全拿不到 /dev/kfd，ROCm 直接不能用。
-    #    Docker 早就裝好（守衛命中）但群組沒設對的機器很常見（例如先手動裝過 Docker），
-    #    放在裡面就永遠補不上。usermod -aG 本身冪等，重跑無副作用。
-    # ⚠️ 既有問題：sudo 執行時 $USER 是 root，這行實際加的是 root（nvidia/arm64 同）。
-    #    來龍去脈與另案處理的方向見 README 的「usermod 加到的是 root」。
-    sudo usermod -aG docker,render,video "$USER"
+    # Outside the guard on all three platforms, so a re-run on a host that already has Docker
+    # still adds the groups (-aG is idempotent); without render AMD cannot open /dev/kfd ([4/5]'s udev rule).
+    # Under sudo $USER is root; the account to add is the operator (SUDO_USER).
+    sudo usermod -aG docker,render,video "${SUDO_USER:-$USER}"
 }
 
 # ===================== [3/5] 系統參數（sysctl） =====================

@@ -59,8 +59,14 @@ services:
       - "8800:8800"
     environment:
       LEMONADE_API_KEY: ${LEMONADE_API_KEY}
+      # The container cannot see the host IP, so browser writes from a host-IP page get 403; passed under
+      # another name and written into config.json, because lemond's own env of that name is deprecated.
+      TIGER_LEMONADE_ALLOWED_ORIGINS: ${LEMONADE_ALLOWED_ORIGINS:-}
       GGML_VK_VISIBLE_DEVICES: ${GGML_VK_VISIBLE_DEVICES_EDU:-0}
       CACHE_DIR: /var/cache/lemonade
+      # A catalog pull defaults to $HOME/.cache/huggingface (the container's writable layer) and is lost
+      # on recreate; point it into the cache volume so it is kept.
+      HF_HOME: /var/cache/lemonade/huggingface
       TIGER_CPU_THREADS: ${TIGER_CPU_THREADS:-16}
     volumes:
       - ${MODELS_DIR:-/home/wrt/TigerAI/models}:/models:ro
@@ -71,11 +77,16 @@ services:
       - |
         set -e
         mkdir -p "$$CACHE_DIR"
+        # A broken config.json is renamed and silently replaced with defaults by lemond, so refuse to start instead.
+        case "$$TIGER_LEMONADE_ALLOWED_ORIGINS" in
+          *[\"\\]*|*[[:cntrl:]]*) echo "LEMONADE_ALLOWED_ORIGINS must not contain double quotes, backslashes or control characters" >&2; exit 1 ;;
+        esac
         THREADS=$${TIGER_CPU_THREADS:-16}
         # parallel 2 gives each slot 65536 tokens. Matches lemonade-rag below.
         cat > "$$CACHE_DIR/config.json" << EOF
         {
           "config_version": 1,
+          "allowed_origins": "$$TIGER_LEMONADE_ALLOWED_ORIGINS",
           "ctx_size": 131072,
           "extra_models_dir": "/models",
           "llamacpp": {
@@ -102,8 +113,10 @@ services:
       - "8801:8801"
     environment:
       LEMONADE_API_KEY: ${LEMONADE_API_KEY}
+      TIGER_LEMONADE_ALLOWED_ORIGINS: ${LEMONADE_ALLOWED_ORIGINS:-}
       GGML_VK_VISIBLE_DEVICES: ${GGML_VK_VISIBLE_DEVICES_RAG:-0}
       CACHE_DIR: /var/cache/lemonade
+      HF_HOME: /var/cache/lemonade/huggingface
       TIGER_CPU_THREADS: ${TIGER_CPU_THREADS:-16}
     volumes:
       - ${MODELS_DIR:-/home/wrt/TigerAI/models}:/models:ro
@@ -114,10 +127,15 @@ services:
       - |
         set -e
         mkdir -p "$$CACHE_DIR"
+        # A broken config.json is renamed and silently replaced with defaults by lemond, so refuse to start instead.
+        case "$$TIGER_LEMONADE_ALLOWED_ORIGINS" in
+          *[\"\\]*|*[[:cntrl:]]*) echo "LEMONADE_ALLOWED_ORIGINS must not contain double quotes, backslashes or control characters" >&2; exit 1 ;;
+        esac
         THREADS=$${TIGER_CPU_THREADS:-16}
         cat > "$$CACHE_DIR/config.json" << EOF
         {
           "config_version": 1,
+          "allowed_origins": "$$TIGER_LEMONADE_ALLOWED_ORIGINS",
           "ctx_size": 131072,
           "extra_models_dir": "/models",
           "llamacpp": {
@@ -141,8 +159,10 @@ services:
       - "8802:8802"
     environment:
       LEMONADE_API_KEY: ${LEMONADE_API_KEY}
+      TIGER_LEMONADE_ALLOWED_ORIGINS: ${LEMONADE_ALLOWED_ORIGINS:-}
       GGML_VK_VISIBLE_DEVICES: ${GGML_VK_VISIBLE_DEVICES_EMBED:-0}
       CACHE_DIR: /var/cache/lemonade
+      HF_HOME: /var/cache/lemonade/huggingface
       TIGER_CPU_THREADS: ${TIGER_CPU_THREADS:-16}
     volumes:
       - ${MODELS_DIR:-/home/wrt/TigerAI/models}:/models:ro
@@ -153,6 +173,10 @@ services:
       - |
         set -e
         mkdir -p "$$CACHE_DIR"
+        # A broken config.json is renamed and silently replaced with defaults by lemond, so refuse to start instead.
+        case "$$TIGER_LEMONADE_ALLOWED_ORIGINS" in
+          *[\"\\]*|*[[:cntrl:]]*) echo "LEMONADE_ALLOWED_ORIGINS must not contain double quotes, backslashes or control characters" >&2; exit 1 ;;
+        esac
         # Half, so embed does not contend with edu/rag. The floor of 1 matters:
         # llama.cpp reads --threads 0 as "auto-detect" and takes every core.
         THREADS=$$(( $${TIGER_CPU_THREADS:-16} / 2 ))
@@ -160,6 +184,7 @@ services:
         cat > "$$CACHE_DIR/config.json" << EOF
         {
           "config_version": 1,
+          "allowed_origins": "$$TIGER_LEMONADE_ALLOWED_ORIGINS",
           "ctx_size": 8192,
           "extra_models_dir": "/models",
           "llamacpp": {

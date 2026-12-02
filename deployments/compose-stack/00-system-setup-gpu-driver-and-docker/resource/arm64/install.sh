@@ -101,8 +101,10 @@ install_docker_nvidia() {
         echo "deb [arch=arm64 signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
         sudo apt update && sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
         sudo systemctl enable --now docker
-        sudo usermod -aG docker,render,video "$USER"
     fi
+    # Outside the guard, so a re-run on an older host that already has Docker still adds the
+    # groups (-aG is idempotent); under sudo $USER is root, the account to add is the operator.
+    sudo usermod -aG docker,render,video "${SUDO_USER:-$USER}"
 
     # 2.2 NVIDIA Container Toolkit
     if dpkg -l | grep -q nvidia-container-toolkit; then

@@ -56,31 +56,34 @@ nano .env
 
 三份範例刻意分開：各平台定義的 key 不同，而且某些 key 在特定平台必須「不存在」而非留空。
 
-### 3. 硬體校準（建議執行）
+### 3. 主機設定（管理員，每台主機一次）
 
 ```bash
-sudo -E bash deployments/tiger-deploy.sh
+# 以之後要操作 stack 的帳號加 sudo 執行：該帳號就是操作者（SUDO_USER）
+sudo bash deployments/compose-stack/master-deploy.sh host-setup
 ```
 
-自動偵測硬體、匯出 `TIGER_PLATFORM`，並將調優設定寫入 `tiger-tuning.env`。
+安裝 GPU 驅動與 Docker、把操作者加入 `docker` 群組，並執行各模組需要 root 的步驟（資料目錄、每日備份排程、監控用的 linger）。回傳 `10` 代表驅動剛裝好：reboot 後再跑一次。完成後登出再登入，`docker` 群組才會生效。全新主機還沒有驅動時可能偵測不到平台，請明確指定，例如 `sudo TIGER_PLATFORM=nvidia bash deployments/compose-stack/master-deploy.sh host-setup`。
 
-### 4. 部署
+### 4. 硬體校準與部署（操作者，不需 sudo）
 
 ```bash
-# 全量部署（所有 Phase）
-sudo -E bash deployments/compose-stack/master-deploy.sh all
+# init＝硬體校準（寫入 tiger-tuning.env）；all＝Phase 01 → 10，然後安裝排程
+bash deployments/compose-stack/master-deploy.sh init && bash deployments/compose-stack/master-deploy.sh all
 
 # 或單獨部署特定 Phase —— 需自行指定平台
-TIGER_PLATFORM=nvidia sudo -E bash \
+TIGER_PLATFORM=nvidia bash \
   deployments/compose-stack/02-database-postgres-pgadmin/deploy.sh all
 ```
 
 `master-deploy.sh` 不會猜測平台。`TIGER_PLATFORM` 未設定時直接報錯停止，因為猜錯會拉到錯的 GPU image。
 
+`bash deployments/tiger-deploy.sh` 會自動偵測平台並做同樣的校準（管理員步驟則是 `sudo bash deployments/tiger-deploy.sh host-setup`）。v6.0.0 之前以 root 部署過的主機要升級，請先照 [docs/v6.0.0/RELEASE-NOTE.md](docs/v6.0.0/RELEASE-NOTE.md) 操作。
+
 ### 5. 驗收測試
 
 ```bash
-sudo -E bash deployments/compose-stack/master-deploy.sh test
+bash deployments/compose-stack/master-deploy.sh check
 ```
 
 ---

@@ -65,7 +65,7 @@ This happens when old drivers conflict, or the `nouveau` open-source driver is a
 3. Verify that the new port (`Port + 1`) is available. If `Port + 1` is also in use, continue incrementing (`Port + 2`, `Port + 3`, etc.) until an available open port is found.
 4. Update `.env` with the new free port, inform the user of the re-mapped port, and proceed with deployment:
    ```bash
-   sudo TIGER_PLATFORM=<platform> bash master-deploy.sh all
+   TIGER_PLATFORM=<platform> bash master-deploy.sh all    # as the operator, no sudo
    ```
 
 ## 5. Script Not Executable / `command not found` / `Permission denied`
@@ -79,17 +79,18 @@ This happens when old drivers conflict, or the `nouveau` open-source driver is a
 Invoke the script via the `bash` interpreter instead of relying on the exec bit:
 ```bash
 cd /home/<user>/OpenGenie-AI-Stack/deployments/<stack-dir>
-sudo bash master-deploy.sh system     # or: init / app / clean
+sudo bash master-deploy.sh system     # or: host-setup / backup / restore (root)
+bash master-deploy.sh init           # or: all / app / clean (operator, no sudo)
 ```
 This works for every `.sh` in the project (`master-deploy.sh`, `deploy.sh`, etc.).
 
-> 💡 **Preventive rule for the agent:** When emitting any user-facing sudo command, default to `sudo bash <script>` form from the start. See `01-deployment-state-machine.md` §2.5.
+> 💡 **Preventive rule for the agent:** When emitting any user-facing sudo command, default to `sudo bash <script>` form from the start. Since v6.0.0 only `host-setup` / `system` / `backup` / `restore` need sudo; everything else runs as the operator with plain `bash <script>`. See `01-deployment-state-machine.md` §2.5.
 
 ## 6. Network Timeouts (Docker Pull Fails)
 **Symptom:** `error pulling image configuration: download failed after attempts=6`
 **Recovery Strategy:**
 1. Network hiccups happen. Simply execute the command again. Docker will resume the layer download from where it failed.
-2. `sudo ./master-deploy.sh app` is idempotent. Running it multiple times is safe.
+2. `bash ./master-deploy.sh app` is idempotent. Running it multiple times is safe.
 
 ## 7. OpenWebUI Image Reference Resolution Error (`docker.io/openwebui/open-webui:main: not found`)
 **Symptom:** `Error response from daemon: failed to resolve reference "docker.io/openwebui/open-webui:main": docker.io/openwebui/open-webui:main: not found`

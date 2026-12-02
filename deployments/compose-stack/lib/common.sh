@@ -93,7 +93,7 @@ TIGER_PLATFORMS=(amd nvidia arm64)
 # GPU image and the wrong overlay.
 if [ -z "${TIGER_PLATFORM:-}" ]; then
     ERROR "TIGER_PLATFORM is not set. Run via deployments/tiger-deploy.sh or master-deploy.sh," \
-          "or set it explicitly: TIGER_PLATFORM={amd|nvidia|arm64} sudo -E bash ./deploy.sh all"
+          "or set it explicitly: TIGER_PLATFORM={amd|nvidia|arm64} bash ./deploy.sh all"
 fi
 # An equality loop, not `case " ${TIGER_PLATFORMS[*]} " in *" $x "*)` — that
 # matches a SUBSTRING, so TIGER_PLATFORM="amd nvidia" passed validation.
@@ -110,7 +110,7 @@ fi
 unset _tp_ok
 # WARNING: export TIGER_PLATFORM only. TIGER_MODULE_DIR / TIGER_MODULE /
 # TIGER_STACK_DIR are deliberately NOT exported: master-deploy.sh launches each
-# module with `sudo -E bash ./deploy.sh`, and an exported module dir would be
+# module with `bash ./deploy.sh`, and an exported module dir would be
 # inherited by the child (pointing at the stack root), making tiger_compose look
 # for <stack>/docker-compose.base.yaml instead of the module's own file.
 export TIGER_PLATFORM
@@ -267,7 +267,7 @@ tiger_res() {
 
 # --- 8) Inference backend -----------------------------------------------------
 # One backend per host; container names and old projects must stay aligned with migrations/renumber-migrate.sh.
-# Results come only from resolve: a same-named variable inherited via sudo -E is not a cache.
+# Results come only from resolve: a same-named variable inherited from the caller's exported environment is not a cache.
 unset TIGER_INFERENCE_BACKEND TIGER_INFERENCE_BACKEND_EXPLICIT TIGER_INFERENCE_BACKENDS_PRESENT
 
 # Container names per backend, and the compose projects this stack may remove (new name + pre-renumber name).
@@ -314,7 +314,7 @@ tiger_inference_backend_resolve() {
     local raw="${INFERENCE_BACKEND:-}" reason b c present=""
     reason="$(tiger_inference_backend_validate "$raw" "$TIGER_PLATFORM" 2>&1)" \
         || ERROR "${reason}. Fix INFERENCE_BACKEND in ${TIGER_STACK_DIR}/.env and re-run."
-    docker info >/dev/null 2>&1 || ERROR "Cannot call docker (not installed or no permission; use sudo) - cannot tell which inference backend is on this host."
+    docker info >/dev/null 2>&1 || ERROR "Cannot call docker (not installed, or the operator is not in the docker group / has not logged in again since being added) - cannot tell which inference backend is on this host."
     for b in ollama lemonade; do
         for c in $(_tiger_backend_containers "$b"); do
             if docker container inspect "$c" >/dev/null 2>&1; then present="${present:+$present }$b"; break; fi
