@@ -24,7 +24,7 @@ TIGER_LOG_PREFIX="TigerAI Lemonade"
 source "${SCRIPT_DIR}/../../lib/common.sh"
 
 usage() {
-    echo "Usage: sudo $0 {all | edu | rag | status | logs | down | restart | purge}"
+    echo "Usage: bash $0 {all | edu | rag | status | logs | down | restart | purge}"
     exit 1
 }
 
@@ -65,13 +65,14 @@ export MODELS_DIR LEMONADE_API_KEY TIGER_CPU_THREADS
 export GGML_VK_VISIBLE_DEVICES_EDU GGML_VK_VISIBLE_DEVICES_RAG GGML_VK_VISIBLE_DEVICES_EMBED
 export TIGER_RENDER_GID TIGER_VIDEO_GID
 
-prep_dirs() {
-    REAL_USER="${SUDO_USER:-${USER:-wrt}}"
-    sudo mkdir -p "$MODELS_DIR"
-    sudo chown -R "$REAL_USER":"$REAL_USER" "$MODELS_DIR"
+# Defence in depth: MODELS_DIR is created by host-setup; without it do not start, or docker
+# would create the bind-mount source as root.
+check_dirs() {
+    bash "${SCRIPT_DIR}/pre-deploy.sh" \
+        || ERROR "MODELS_DIR is not ready (see [MISSING] above); nothing was changed."
 }
 
-prep_dirs
+[ -n "$_stop_action" ] || check_dirs
 ensure_network
 
 case "$ACTION" in
@@ -114,7 +115,7 @@ case "$ACTION" in
     purge)
         WARN "⚠️ Purging Lemonade containers AND their model caches..."
         tiger_compose down -v
-        LOG "✅ Purged. Reinstall with: sudo $0 all"
+        LOG "✅ Purged. Reinstall with: bash $0 all"
         ;;
     *)
         usage

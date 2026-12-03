@@ -26,11 +26,12 @@ export DB_POSTGRESDB_DATABASE="${DB_POSTGRESDB_DATABASE:-n8n}"
 export DB_POSTGRESDB_HOST="${DB_POSTGRESDB_HOST:-postgres}"
 export DB_POSTGRESDB_SCHEMA="${DB_POSTGRESDB_SCHEMA:-public}"
 export REDIS_HOST="${REDIS_HOST:-redis}"
+# Same defaults as host-setup.sh and pre-deploy.sh; the compose bind mounts also rely on them never being empty.
 export N8N_DIR="${N8N_DIR:-/home/wrt/TigerAI/node/n8n}"
 export FILES_DIR="${FILES_DIR:-/home/wrt/TigerAI/node/n8n/files}"
 
 usage() {
-    echo "Usage: sudo $0 {all | main | worker | searxng | down | restart}"
+    echo "Usage: bash $0 {all | main | worker | searxng | down | restart}"
     exit 1
 }
 
@@ -95,7 +96,7 @@ start_searxng() {
         LOG "✅ SearXNG started (bound to 127.0.0.1:${SEARXNG_PORT:-30366} only)"
     else
         WARN "SearXNG failed to start - n8n deploys anyway; only n8n AI Assistant web search is affected."
-        WARN "Retry alone: TIGER_PLATFORM=${TIGER_PLATFORM:-<platform>} sudo -E bash ${SCRIPT_DIR}/deploy.sh searxng"
+        WARN "Retry alone: TIGER_PLATFORM=${TIGER_PLATFORM:-<platform>} bash ${SCRIPT_DIR}/deploy.sh searxng"
     fi
 }
 
@@ -127,14 +128,6 @@ ensure_db() {
 
 [ $# -eq 0 ] && usage
 
-prep_files() {
-    LOG "Configuring directories and permissions..."
-    sudo mkdir -p "$N8N_DIR" "$FILES_DIR"
-    sudo chown "${SUDO_USER:-wrt}":"${SUDO_USER:-wrt}" "$(dirname "$N8N_DIR")"
-    sudo chown -R 1000:1000 "$N8N_DIR" "$FILES_DIR"
-    sudo chmod -R 775 "$N8N_DIR" "$FILES_DIR"
-}
-
 # Auto-detect N8N_URL from the hostname when .env leaves it unset or empty.
 if [ -z "${N8N_URL:-}" ]; then
     N8N_URL="http://$(hostname).local:${N8N_PORT:-5678}"
@@ -146,12 +139,12 @@ ACTION="$1"
 # Only the actions that start containers are guarded. `down` is deliberately not:
 # a host in this state must still be stoppable, and locking the operator out of
 # shutting the service down would be worse than the problem. Checked before
-# prep_files / ensure_network / ensure_db, so a rejected run has not yet created
-# directories, a network, or touched the database.
+# ensure_network / ensure_db, so a rejected run has not yet created
+# a network, or touched the database.
 case "$ACTION" in
     all|main|worker|searxng|restart) bash "${SCRIPT_DIR}/pre-deploy.sh" || exit $? ;;
 esac
-prep_files
+# The data directories are created by host-setup.sh; pre-deploy.sh only checks them.
 ensure_network
 
 case "$ACTION" in

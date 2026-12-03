@@ -5,8 +5,10 @@
 #
 # ⚠️ 本模組是整個 stack 唯一會「改變 host 系統狀態」的模組：裝 GPU 驅動、裝
 #    Docker、寫 /etc/sysctl.conf、寫 systemd unit、改 gdm3 設定，跑完通常要
-#    reboot。它同時在 master-deploy.sh 的 `init`、`system`、**以及 `all`** 路徑上
-#    （`all` 迭代整個 DEPLOY_STEPS，含 index 0），不是只有手動 `system` 才會跑。
+#    reboot。
+# Called only by master-deploy.sh's `host-setup` (its first step) and `system`.
+# Exit-code contract: 0 = the driver was already ready and the (idempotent) install
+# steps finished; 10 = the driver was just installed, reboot and re-run; anything else = failure.
 #
 # 檔案佈局（見 lib/common.sh 的 tiger_res）：
 #   resource/<platform>/install.sh
@@ -21,9 +23,15 @@
 #      某平台的 install.sh 一旦消失，tiger_res 會直接 ERROR + exit 1，
 #      不會出現「什麼都沒裝卻回 0」的假成功。
 #
-# 這支 deploy.sh 只做三件事：解析平台腳本、確認 root、把控制權交出去。
+# This deploy.sh does four things: resolve the platform script, require root,
+# decide whether the driver was ready, and hand over control.
 # 任何「要裝什麼」的知識都不放在這裡。
 # =====================================================================
+
+# host-setup stamp version (lib/host-setup.sh reads this line with sed): bump it when the
+# root steps change and existing hosts must re-run them.
+# shellcheck disable=SC2034  # read by lib/host-setup.sh
+HOST_SETUP_VERSION=2
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck disable=SC2034  # 由 lib/common.sh 的 LOG/WARN/ERROR 讀取
@@ -42,9 +50,21 @@ INSTALL_SCRIPT="$(tiger_res install.sh)"
 
 LOG "Platform=${TIGER_PLATFORM} → $(basename "$(dirname "$INSTALL_SCRIPT")")/$(basename "$INSTALL_SCRIPT")"
 
-# exec：安裝腳本的退出碼要原封傳回 master-deploy.sh 的 run_step。
-# 走一般呼叫的話，lib 的 ERR trap 會先印一行 FAILED 把真正的錯誤訊息推出畫面。
-#
-# ⚠️ 額外參數原樣透傳，但三支 install.sh 目前都不解析任何參數 —— master-deploy.sh
-#    的 run_step 會傳 `all` 進來，那個字被忽略是刻意的（搬移前也是如此）。
-exec bash "$INSTALL_SCRIPT" "$@"
+# The only "is the GPU driver ready" decision (master only looks at exit code 10).
+driver_ready() {
+    nvidia-smi >/dev/null 2>&1 || rocm-smi >/dev/null 2>&1
+}
+
+was_ready=1
+driver_ready || was_ready=0
+
+# Collect the exit code with || so lib's ERR trap does not print an extra FAILED line
+# over the install script's own error message.
+# Extra arguments are passed through; none of the three install.sh parse any, so the
+# `all` that run_step passes in is ignored on purpose.
+rc=0
+bash "$INSTALL_SCRIPT" "$@" || rc=$?
+[ "$rc" -eq 0 ] || exit "$rc"
+
+# Changing 10 means changing TIGER_RC_REBOOT in master-deploy.sh too.
+[ "$was_ready" -eq 1 ] || exit 10

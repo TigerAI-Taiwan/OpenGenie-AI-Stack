@@ -99,20 +99,13 @@ TIGER_LOG_PREFIX="TigerAI Monitor"
 # shellcheck disable=SC2034  # read by lib/log.sh's LOG/WARN/ERROR
 TIGER_LOG_CONTEXT="(Target: ${TARGET_HOST})"
 
-# Check dependencies
-if ! command -v mosquitto_pub &>/dev/null; then
-    LOG "Installing mosquitto-clients for MQTT notifications..."
-    # `|| true` is required: as the last statement of the if-body, a failed
-    # install aborts the `source` and skips the degradation below.
-    sudo apt update && sudo apt install -y mosquitto-clients || true
-fi
-# Still missing after the install attempt: keep probing services locally rather
-# than dying, but say so — silently skipping every publish would look exactly
-# like a healthy stack with nothing to report.
+# Check dependencies. mosquitto-clients is installed by 09's host-setup; this only degrades.
+# Missing: keep probing services locally rather than dying, but say so — silently
+# skipping every publish would look exactly like a healthy stack with nothing to report.
 MQTT_ENABLED=true
 command -v mosquitto_pub &>/dev/null || {
     MQTT_ENABLED=false
-    WARN "mosquitto_pub not found — MQTT publishing disabled, probing locally only."
+    WARN "mosquitto_pub not found — MQTT publishing disabled, probing locally only. Install: sudo bash ${TIGER_STACK_DIR}/master-deploy.sh host-setup 09-monitoring-alerting"
 }
 
 # publish <topic> <payload>
@@ -180,8 +173,8 @@ esac
 tiger_monitor_backend_required() {
     case "${TIGER_MONITOR_BACKEND:-}" in
         ollama|lemonade) ;;
-        "") ERROR "No inference backend (TIGER_MONITOR_BACKEND is empty; old units do not set it). Re-run sudo -E bash ${TIGER_STACK_DIR}/09-monitoring-alerting/deploy.sh to reinstall the unit." ;;
-        *)  ERROR "TIGER_MONITOR_BACKEND='${TIGER_MONITOR_BACKEND}' is not ollama|lemonade. Re-run sudo -E bash ${TIGER_STACK_DIR}/09-monitoring-alerting/deploy.sh to reinstall the unit." ;;
+        "") ERROR "No inference backend (TIGER_MONITOR_BACKEND is empty; old units do not set it). Re-run bash ${TIGER_STACK_DIR}/09-monitoring-alerting/deploy.sh to reinstall the unit." ;;
+        *)  ERROR "TIGER_MONITOR_BACKEND='${TIGER_MONITOR_BACKEND}' is not ollama|lemonade. Re-run bash ${TIGER_STACK_DIR}/09-monitoring-alerting/deploy.sh to reinstall the unit." ;;
     esac
 }
 
@@ -245,11 +238,21 @@ check_and_notify() {
 
 # Dispatcher. The platform entry point calls this after appending its own
 # SERVICES entries.
+# install / uninstall manage the operator's systemd --user unit; they work under sudo or as a plain account.
 tiger_monitor_main() {
-local unit="tiger-monitor.service"
-local unit_path="/etc/systemd/system/$unit"
+local unit="tiger-monitor.service" tmp
+# The old root unit; removing it needs root and belongs to 09's host-setup.
+local legacy="/etc/systemd/system/$unit"
 # uninstall must still work on a host whose unit carries no backend.
 case "${1:-}" in once|start|install) tiger_monitor_backend_required ;; esac
+case "${1:-}" in
+    install|uninstall)
+        # Loaded only for these two: the long-running start does not need it.
+        # shellcheck source=../../../lib/host-setup.sh
+        source "${TIGER_STACK_DIR}/lib/host-setup.sh"
+        TIGER_HOST_SETUP_HINT="sudo bash ${TIGER_STACK_DIR}/master-deploy.sh host-setup 09-monitoring-alerting"
+        ;;
+esac
 case "${1:-}" in
     once)
         check_and_notify
@@ -262,7 +265,8 @@ case "${1:-}" in
         done
         ;;
     install)
-        LOG "Installing as a systemd service..."
+        [ ! -e "$legacy" ] || ERROR "The old root unit ${legacy} is still there and would run twice — run first: ${TIGER_HOST_SETUP_HINT}"
+        LOG "Installing as a systemd --user service..."
         # No Environment=TIGER_PLATFORM: this body no longer sources
         # lib/common.sh, and ExecStart points at resource/<platform>/
         # tiger-monitor.sh, which exports the platform itself.
@@ -272,14 +276,15 @@ case "${1:-}" in
         # file. Pointing systemd at _shared/ would start a script that defines
         # functions and calls nothing.
         local entry="${TIGER_MONITOR_ENTRY:?TIGER_MONITOR_ENTRY not set by the platform entry point}"
-        sudo tee "$unit_path" > /dev/null <<EOF
+        tmp="$(mktemp)"
+        # A user manager cannot order itself After= system units (network.target,
+        # mosquitto.service); until the broker is up, Restart=always retries.
+        cat > "$tmp" <<EOF
 [Unit]
 Description=TigerAI Proactive Health Monitor
-After=network.target mosquitto.service
 
 [Service]
 Type=simple
-User=root
 WorkingDirectory=$(dirname "$entry")
 ExecStart=${entry} start
 Restart=always
@@ -287,27 +292,29 @@ RestartSec=30
 Environment=TIGER_MONITOR_BACKEND=${TIGER_MONITOR_BACKEND}
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target
 EOF
-        sudo systemctl daemon-reload
-        # enable + restart, not enable --now: --now does not restart a unit that is
+        # The helper enables, then restarts: enable --now does not restart a unit that is
         # already running, so an upgraded unit would keep the old daemon without a backend.
-        sudo systemctl enable "$unit"
-        sudo systemctl restart "$unit"
-        LOG "Systemd service installed and started."
+        tiger_op_unit_install "$unit" "$tmp" || { rm -f "$tmp"; ERROR "Installing the systemd --user ${unit} failed (see the message above)"; }
+        rm -f "$tmp"
+        LOG "systemd --user service installed and started (journalctl --user -u ${unit})."
         ;;
     uninstall)
-        LOG "Removing systemd service..."
-        # Guard on the unit file so `disable` keeps its exit code — swallowing
-        # a failure leaves a process still alarming.
-        if [ -f "$unit_path" ] && command -v systemctl >/dev/null 2>&1; then
-            sudo systemctl disable --now "$unit"
+        LOG "Removing the systemd --user service..."
+        # Without the unit file the helper returns 0 and calls no systemctl, so re-running
+        # deploy.sh down by hand stays idempotent.
+        tiger_op_unit_remove "$unit" || ERROR "Removing the systemd --user ${unit} failed (see the message above)"
+        if [ -e "$legacy" ]; then
+            if [ "$(id -u)" -eq 0 ]; then
+                systemctl disable --now "$unit"
+                rm -f "$legacy"
+                systemctl daemon-reload
+            else
+                WARN "The old root unit ${legacy} is still there (and still sends ALARMs) — remove it: ${TIGER_HOST_SETUP_HINT}"
+            fi
         fi
-        sudo rm -f "$unit_path"
-        if command -v systemctl >/dev/null 2>&1; then
-            sudo systemctl daemon-reload
-        fi
-        LOG "Systemd service removed."
+        LOG "systemd service removed."
         ;;
     *)
         echo "Usage: $0 {once | start | install | uninstall}"

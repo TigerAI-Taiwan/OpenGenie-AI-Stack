@@ -15,8 +15,8 @@
 #                  arm64 是 `docker compose restart`。這裡統一成 down + up -d，
 #                  與 01-infra / 02-database / 04-ai-interface / 05-automation 一致。
 #   * down         nvidia 沒有；這裡三平台都有。
-#   * prep/network arm64 是在 case 分支裡才呼叫；這裡統一成進 case 之前先跑
-#                  （amd / nvidia 的做法）。
+#   * network      arm64 called it inside the case branches; here it always runs before
+#                  the case (the amd / nvidia way).
 #   * docling 預拉  nvidia 會先 `docker pull`，arm64 沒有。這裡兩者都預拉（僅在
 #                  DOCLING_IMAGE 有設時），好處是失敗訊息落在這一步而不是 `up -d` 中間。
 #   * REAL_USER    amd 是 ${SUDO_USER:-${USER:-wrt}}，另兩份是 ${SUDO_USER:-wrt}。
@@ -25,7 +25,7 @@
 # Actions:
 #   all | mosquitto | docling | qdrant | down | restart
 #   build-docling  強制重建 Docling ROCm image（僅 AMD）
-#   cron           安裝 register/monitor 的 @reboot crontab（resource/_shared/setup-cron.sh）
+#   cron           install the monitor's @reboot job in the operator's crontab (resource/_shared/setup-cron.sh)
 #
 # 檔案歸屬（見 lib/common.sh 的 tiger_res）：
 #   本模組已無平台專屬 resource 檔，全部在 resource/_shared/：
@@ -43,9 +43,9 @@ TIGER_LOG_PREFIX="TigerAI RAG"
 source "${SCRIPT_DIR}/../lib/common.sh"
 
 usage() {
-    echo "Usage: sudo $0 {all | mosquitto | docling | qdrant | down | restart | build-docling | cron}"
+    echo "Usage: bash $0 {all | mosquitto | docling | qdrant | down | restart | build-docling | cron}"
     echo "  build-docling : Force a rebuild of the local Docling ROCm image (AMD only)"
-    echo "  cron          : Install the @reboot register/monitor cron jobs"
+    echo "  cron          : Install the @reboot monitor cron job"
     exit 1
 }
 
@@ -53,30 +53,25 @@ usage() {
 ACTION=$1
 
 # --- 路徑與預設值 -------------------------------------------------------------
-BASE_DIR=${BASE_DIR:-/home/wrt/TigerAI}
-MQTT_HOST_DIR="${MQTT_HOST_DIR:-$BASE_DIR/mosquitto}"
+# shellcheck source=rag-dirs.sh
+source "${SCRIPT_DIR}/rag-dirs.sh"
 REAL_USER="${SUDO_USER:-${USER:-wrt}}"
 # .venv 一律放模組根目錄（舊版是用 cwd，master-deploy.sh 剛好 `cd` 進模組目錄；
 # 這裡寫死成絕對路徑，從任何 cwd 呼叫結果都一樣）。
 VENV_DIR="${SCRIPT_DIR}/.venv"
-VENV_PYTHON="${VENV_DIR}/bin/python3"
 
-# --- Docling ROCm local build（僅 AMD）---------------------------------------
-# No public ROCm docling-serve image exists on ghcr.io; upstream requires a
-# local `make` build (docs/deployment.md). Variant must match the host ROCm:
-#   rocm72 -> ROCm 7.2 (what 00-system-setup-gpu-driver-and-docker installs)
-#   rocm   -> ROCm 6.3
-DOCLING_ROCM_VARIANT=${DOCLING_ROCM_VARIANT:-rocm72}
-DOCLING_ROCM_REF=${DOCLING_ROCM_REF:-main}
-DOCLING_BUILD_DIR=${DOCLING_BUILD_DIR:-$BASE_DIR/build/docling-serve}
-DOCLING_MIN_ROCM=${DOCLING_MIN_ROCM:-6.3}
-# nvidia / arm64 的 DOCLING_IMAGE 預設由 docker-compose.<platform>.yaml 的
-# inline default 承載（.env.{nvidia,arm64}.example 刻意留成註解，避免使用者
-# 手上的 .env 在 overlay bump digest 後靜默釘住舊 image）。
-# AMD 則必須讓它保持「未設定」，才會走下面這個本地建置的推導。
+# --- Docling ROCm local build (AMD only; the settings are in docling-image.sh) ---
+# shellcheck source=docling-image.sh
+source "${SCRIPT_DIR}/docling-image.sh"
+# shellcheck source=../lib/host-setup.sh
+source "${SCRIPT_DIR}/../lib/host-setup.sh"
+# shellcheck source=rag-host.sh
+source "${SCRIPT_DIR}/rag-host.sh"
+# On nvidia / arm64 the DOCLING_IMAGE default lives in docker-compose.<platform>.yaml's
+# inline default (.env.{nvidia,arm64}.example keep it commented out, so a user's .env
+# does not silently pin an old image after the overlay bumps the digest).
+# On AMD it must stay unset to take docling-image.sh's local-build derivation.
 if [ "$TIGER_PLATFORM" = "amd" ]; then
-    # The Makefile tags the build as ghcr.io/docling-project/docling-serve-<variant>:<BRANCH_TAG>
-    DOCLING_IMAGE=${DOCLING_IMAGE:-ghcr.io/docling-project/docling-serve-${DOCLING_ROCM_VARIANT}:${DOCLING_ROCM_REF}}
     export DOCLING_IMAGE
 
     # GPU device group GIDs (same pattern as 03-ai-core/lemonade/deploy.sh)
@@ -89,46 +84,28 @@ if [ "$TIGER_PLATFORM" = "amd" ]; then
 fi
 
 # nvidia overlay 的 docling 以 bare key 取 OMP_NUM_THREADS。必須明確 unset：
-# sudo -E 會原樣轉發 host 的空字串，bare key 會把它帶進容器。
+# The caller's environment is passed through as is, so a host's empty value would reach the container through the bare key.
 if [ -n "${TIGER_CPU_THREADS:-}" ]; then
     export OMP_NUM_THREADS="$TIGER_CPU_THREADS"
 else
     unset OMP_NUM_THREADS
 fi
 
-prep_rag_env() {
-    LOG " Configuring RAG environment..."
-    # mosquitto.conf 由 compose 從 resource/_shared/ 掛入，不需要 host config 目錄。
-    sudo mkdir -p "$BASE_DIR/docling" "$BASE_DIR/qdrant" \
-                  "$MQTT_HOST_DIR/data" "$MQTT_HOST_DIR/log"
-    # docling-serve runs as UID 1001 (non-root) → bind-mount must be writable by 1001
-    sudo chown -R 1001:1001 "$BASE_DIR/docling"
-    # qdrant runs as root (UID 0) → ownership is cosmetic, root writes regardless
-    sudo chown -R "$REAL_USER":"$REAL_USER" "$BASE_DIR/qdrant"
-    sudo chown -R 1883:1883 "$MQTT_HOST_DIR"
+# The data directories are created by host-setup; the docling action does not run
+# pre-deploy, so it checks them here.
+check_rag_dirs() {
+    local owner dir _ reason
+    while read -r _ owner dir; do
+        rag_dir_ok "$owner" "$dir" && continue
+        if [ "$owner" = '*' ]; then reason="does not exist"; else reason="does not exist or is not owned by $owner"; fi
+        ERROR "$dir ${reason}. Run first: sudo bash ${TIGER_STACK_DIR}/master-deploy.sh host-setup $(basename "$SCRIPT_DIR")"
+    done < <(rag_dirs "$REAL_USER")
 }
 
 setup_python_env() {
     LOG " Setting up Python virtual environment for MQTT monitors..."
-
-    # If .venv exists but is broken (missing activate), remove it
-    if [ -d "$VENV_DIR" ] && [ ! -f "$VENV_DIR/bin/activate" ]; then
-        LOG " Removing broken .venv..."
-        rm -rf "$VENV_DIR"
-    fi
-
-    # Create venv if not present; install python3-venv and retry if needed
-    if [ ! -f "$VENV_DIR/bin/activate" ]; then
-        if ! python3 -m venv "$VENV_DIR" 2>/dev/null; then
-            LOG " python3-venv might be missing. Installing..."
-            sudo apt-get install -y python3-venv || ERROR "Failed to install python3-venv."
-            rm -rf "$VENV_DIR"
-            python3 -m venv "$VENV_DIR" || ERROR "Failed to create python venv after installing python3-venv."
-        fi
-    fi
-
-    "$VENV_PYTHON" -m pip install --upgrade pip > /dev/null
-    "$VENV_PYTHON" -m pip install aiomqtt python-dotenv > /dev/null
+    # The venv is created as the operator (also under sudo); python3-venv is installed by host-setup.
+    rag_python_env "$VENV_DIR" "sudo bash ${TIGER_STACK_DIR}/master-deploy.sh host-setup $(basename "$SCRIPT_DIR")"
     LOG " Python environment ready."
 }
 
@@ -145,7 +122,7 @@ check_rocm_version() {
     ver=$(echo "$ver" | grep -oE '^[0-9]+\.[0-9]+' || true)
     [ -n "$ver" ] || ERROR "Cannot determine the host ROCm version (/opt/rocm/.info/version and hipconfig both unavailable).
   Docling ROCm needs AMDGPU driver >= 6.3 and ROCm >= ${DOCLING_MIN_ROCM}.
-  Install it first:  sudo ../00-system-setup-gpu-driver-and-docker/deploy.sh all
+  Install it first:  sudo bash ../master-deploy.sh host-setup
   Then verify with:  cat /opt/rocm/.info/version && rocm-smi --showdriverversion"
 
     # numeric major.minor comparison
@@ -166,17 +143,24 @@ check_rocm_version() {
 build_docling_image() {
     if [ "${DOCLING_FORCE_REBUILD:-0}" != "1" ] && docker image inspect "$DOCLING_IMAGE" >/dev/null 2>&1; then
         LOG " Docling image $DOCLING_IMAGE already present, skipping build."
-        LOG " Force a rebuild with: sudo $0 build-docling"
+        LOG " Force a rebuild with: bash $0 build-docling"
         return 0
     fi
 
     check_rocm_version
+    # Installing packages and creating the parent directory belong to host-setup; the deploy only checks.
+    local hs_cmd parent
+    hs_cmd="sudo bash ${TIGER_STACK_DIR}/master-deploy.sh host-setup $(basename "$SCRIPT_DIR")"
     if ! command -v git >/dev/null 2>&1 || ! command -v make >/dev/null 2>&1; then
-        sudo apt-get update && sudo apt-get install -y git make
+        ERROR "git or make is missing (needed to build the Docling ROCm image). Run first: $hs_cmd"
     fi
+    # make runs without sudo and calls docker as the current user; stop now rather than after the clone.
+    docker info >/dev/null 2>&1 \
+        || ERROR "docker is not usable as $(id -un). Add $REAL_USER to the docker group (sudo bash ../master-deploy.sh host-setup 00-system-setup-gpu-driver-and-docker) and log in again."
 
-    sudo mkdir -p "$(dirname "$DOCLING_BUILD_DIR")"
-    sudo chown "$REAL_USER":"$REAL_USER" "$(dirname "$DOCLING_BUILD_DIR")"
+    parent="$(dirname "$DOCLING_BUILD_DIR")"
+    [ -d "$parent" ] && [ -w "$parent" ] \
+        || ERROR "$parent does not exist or $(id -un) cannot write to it (DOCLING_BUILD_DIR's parent). Run first: $hs_cmd"
 
     if [ -d "$DOCLING_BUILD_DIR/.git" ]; then
         LOG " Updating docling-serve source in $DOCLING_BUILD_DIR ($DOCLING_ROCM_REF)..."
@@ -194,8 +178,8 @@ build_docling_image() {
     fi
 
     LOG " Building $DOCLING_IMAGE via 'make docling-serve-${DOCLING_ROCM_VARIANT}-image' (this takes a long time)..."
-    ( cd "$DOCLING_BUILD_DIR" && sudo make "docling-serve-${DOCLING_ROCM_VARIANT}-image" ) \
-        || ERROR "Docling ROCm image build failed. Re-run with: sudo $0 build-docling"
+    ( cd "$DOCLING_BUILD_DIR" && make "docling-serve-${DOCLING_ROCM_VARIANT}-image" ) \
+        || ERROR "Docling ROCm image build failed. Re-run with: bash $0 build-docling"
 
     docker image inspect "$DOCLING_IMAGE" >/dev/null 2>&1 \
         || ERROR "Build finished but $DOCLING_IMAGE does not exist. Check the tag the Makefile produced with: docker images | grep docling-serve-${DOCLING_ROCM_VARIANT}"
@@ -258,10 +242,11 @@ esac
 # Only actions that start qdrant / mosquitto are checked — down / cron /
 # build-docling / docling are not. Separate from the dispatch below, which
 # groups docling|qdrant|mosquitto into one branch.
+# The host layer (stamp, venv) is checked by master's pre-deploy and by cron; starting services does not need it.
 case "$ACTION" in
-    all|qdrant|mosquitto|restart) bash "${SCRIPT_DIR}/pre-deploy.sh" || exit $? ;;
+    all|qdrant|mosquitto|restart) bash "${SCRIPT_DIR}/pre-deploy.sh" services || exit $? ;;
 esac
-prep_rag_env
+[ "$ACTION" = "docling" ] && check_rag_dirs
 ensure_network
 check_docling_image
 

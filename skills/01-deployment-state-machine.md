@@ -25,19 +25,21 @@ Because a reboot is required to activate GPU drivers, you will lose connection. 
 ```
 [STATE 0: Pristine]
      │
-     └─→ sudo ./master-deploy.sh init  ← installs GPU driver; prompts reboot and exits
+     └─→ sudo bash ./master-deploy.sh host-setup  ← installs GPU driver + Docker; exit 10 = reboot needed
      └─→ sudo reboot  ← session ends here
      └─→ USER WAKES YOU UP
      │
 [STATE 1: Post-Reboot, Drivers Active]
      │
-     └─→ sudo ./master-deploy.sh init  ← driver ready; runs hardware advisor (interactive)
-     └─→ sudo ./master-deploy.sh all   ← pulls images, starts all containers
+     └─→ sudo bash ./master-deploy.sh host-setup  ← driver ready; runs every module's root steps, writes the stamps (exit 0)
+     └─→ log out and back in (the operator's docker group membership takes effect)
+     └─→ bash ./master-deploy.sh init  ← NO sudo; runs hardware advisor (interactive)
+     └─→ bash ./master-deploy.sh all   ← NO sudo; pulls images, starts all containers
      │
 [STATE 2: Deployment Complete]
 ```
 
-> **Note:** `init` is self-guarding — if no GPU driver is detected it installs the driver and prompts reboot; once the driver is active it runs the hardware advisor. After reboot, re-run `init` then `all`.
+> **Note:** Since v6.0.0 the deploy is rootless. Only `host-setup` (and `system`, `backup`, `restore`) need `sudo`; run host-setup with `sudo` from the account that will operate the stack (it becomes the operator). `init` / `all` / `app` / `check` run as that operator without `sudo` — `init` refuses to run as root, and stops until Phase 00's host-setup has finished (driver ready).
 
 ---
 
@@ -186,9 +188,9 @@ Combine these results with `.agent-state.json` to identify your exact state belo
    ```bash
    write_state '{"state": "INSTALLING_SYSTEM", "gpu": "<DETECTED_GPU>", "stack": "<STACK_DIR>"}'
    ```
-4. Run the self-guarding init (installs GPU driver + Docker, then prompts reboot):
+4. Run the host setup (installs GPU driver + Docker; exit code 10 means reboot needed):
    ```bash
-   sudo ./master-deploy.sh init
+   sudo bash ./master-deploy.sh host-setup
    ```
 
 5. **MANDATORY: Verify the system setup actually ran — do not trust the "completed" message alone.**
@@ -198,15 +200,14 @@ Combine these results with `.agent-state.json` to identify your exact state belo
    command -v docker > /dev/null 2>&1 && echo "DOCKER_INSTALLED" || echo "DOCKER_MISSING"
    ```
 
-   **If `DOCKER_MISSING`:** The system setup was silently skipped (the log showed "Skipping Compose execution"). This means `master-deploy.sh system` did not find or run the install script. Run the setup script directly:
+   **If `DOCKER_MISSING`:** Phase 00 did not install Docker. Re-run only Phase 00's host setup (the platform is detected; add `TIGER_PLATFORM=amd|nvidia|arm64` after `sudo` if it is not):
    ```bash
-   cd 00-system-setup-rocm-docker   # or 00-system-setup-nvidia-docker for NVIDIA
-   sudo bash deploy.sh
-   cd ..
+   sudo bash ./master-deploy.sh host-setup 00-system-setup-gpu-driver-and-docker
    ```
-   > ⚠️ Do NOT modify `master-deploy.sh`. Run `deploy.sh` directly instead.
+   If it exits with code 10 the driver was just installed: `sudo reboot`, then run the same command again.
+   > ⚠️ Do NOT modify `master-deploy.sh`, and do not run Phase 00's `deploy.sh` by hand: `host-setup` also writes the stamp that `init` checks.
 
-   After `deploy.sh` completes, verify Docker again:
+   After it completes, verify Docker again:
    ```bash
    command -v docker > /dev/null 2>&1 && echo "DOCKER_INSTALLED" || echo "DOCKER_MISSING"
    ```
@@ -252,7 +253,10 @@ Combine these results with `.agent-state.json` to identify your exact state belo
    If not `active`, wait 10 seconds and check again. If still failing, consult `02-error-recovery-guide.md` → Section 3.
 
 **Action:**
-1. Navigate to the stack directory.
+1. Navigate to the stack directory and finish the host setup now that the driver is active (returns 0 and writes the host-setup stamps), then have the user log out and back in so the docker group takes effect:
+   ```bash
+   sudo bash ./master-deploy.sh host-setup
+   ```
 2. Update state memory:
    ```bash
    write_state '{"state": "RUNNING_INIT", "gpu": "<DETECTED_GPU>", "stack": "<STACK_DIR>"}'
@@ -263,9 +267,9 @@ Combine these results with `.agent-state.json` to identify your exact state belo
    ```
    Note the value in the `total` column of the `Mem:` row.
 
-4. Run the hardware advisor (it is interactive — it will display a hardware report and ask you to choose a profile):
+4. Run the hardware advisor as the operator, without sudo (it is interactive — it will display a hardware report and ask you to choose a profile):
    ```bash
-   sudo ./master-deploy.sh init
+   bash ./master-deploy.sh init
    ```
    When prompted `Selection [1-3]`, select based on the RAM reading above:
    - **RAM < 16GB** → type `1` (Conservative)
@@ -299,7 +303,7 @@ Combine these results with `.agent-state.json` to identify your exact state belo
 6. Update state and deploy the full application stack:
    ```bash
    write_state '{"state": "DEPLOYING_APP", "gpu": "<DETECTED_GPU>", "stack": "<STACK_DIR>"}'
-   sudo ./master-deploy.sh all
+   bash ./master-deploy.sh all
    ```
    This step pulls Docker images and starts all service containers. It may take 5–15 minutes on first run.
 

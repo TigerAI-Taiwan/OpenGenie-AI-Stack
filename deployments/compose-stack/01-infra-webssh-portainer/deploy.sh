@@ -25,7 +25,7 @@ TIGER_LOG_PREFIX="TigerAI Infra"
 source "${SCRIPT_DIR}/../lib/common.sh"
 
 usage() {
-    echo "Usage: sudo $0 {all | webssh | portainer | agent | down | restart}"
+    echo "Usage: bash $0 {all | webssh | portainer | agent | down | restart}"
     exit 1
 }
 

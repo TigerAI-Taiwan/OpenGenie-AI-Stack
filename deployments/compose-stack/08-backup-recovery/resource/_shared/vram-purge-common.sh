@@ -80,7 +80,7 @@ tiger_vram_purge_main() {
     local backend="${1:-}"
     case "$backend" in
         ollama|lemonade) ;;
-        "") ERROR "No inference backend given. Use sudo -E TIGER_PLATFORM=${TIGER_PLATFORM} bash ${TIGER_MODULE_DIR}/deploy.sh purge; for cron re-run deploy.sh cron (old cron lines carry no backend)." ;;
+        "") ERROR "No inference backend given. Use TIGER_PLATFORM=${TIGER_PLATFORM} bash ${TIGER_MODULE_DIR}/deploy.sh purge; for cron re-run deploy.sh cron (old cron lines carry no backend)." ;;
         *)  ERROR "Unknown inference backend '${backend}' (ollama / lemonade)." ;;
     esac
 

@@ -32,6 +32,9 @@ fi
 # shellcheck source-path=SCRIPTDIR/../../../lib
 # shellcheck source=log.sh
 source "$STACK_DIR/lib/log.sh"
+# Side-effect free as well; provides tiger_backup_root_unsafe (the same rule as host-setup).
+# shellcheck source=../../../lib/host-setup.sh
+source "$STACK_DIR/lib/host-setup.sh"
 
 # Load env（後者覆蓋前者），順序與 lib/common.sh 的 tiger_load_env 一致：
 #   <stack>/tiger-tuning.env → <stack>/.env → <module>/.env
@@ -68,6 +71,9 @@ DATE=$(date +%Y%m%d_%H%M%S)
 BACKUP_PATH="${BACKUP_ROOT}/${DATE}"
 MANIFEST="${BACKUP_PATH}/data-paths.manifest"
 INCOMPLETE=0
+# Set (with the reason) when part of this run failed outright: retention is then skipped,
+# so a host whose backups keep failing does not age out its last good ones.
+SKIP_RETENTION=""
 
 # The prefix is evaluated at call time, so setting it after the source works.
 # Kept after the env cascade so this file's value still beats any .env.
@@ -79,15 +85,66 @@ TIGER_LOG_PREFIX="TigerAI Backup"
 # it world-readable under /opt, so create it 0700/0600 from the start.
 umask 077
 
+# Before mkdir: a non-root run must not leave an empty date directory behind.
+[ "$(id -u)" -eq 0 ] || ERROR "Please run with sudo (the scheduled job runs as root; see 08-backup-recovery/host-setup.sh)."
+
+# The result is handed to the operator; cron has no SUDO_USER, so the job host-setup writes
+# provides TIGER_BACKUP_OWNER.
+BACKUP_OWNER="${TIGER_BACKUP_OWNER:-${SUDO_USER:-}}"
+[ "$BACKUP_OWNER" != root ] || BACKUP_OWNER=""
+BACKUP_OWNER_IDS=""
+if [ -n "$BACKUP_OWNER" ]; then
+    BACKUP_OWNER_IDS="$(id -u "$BACKUP_OWNER" 2>/dev/null || true):$(id -g "$BACKUP_OWNER" 2>/dev/null || true)"
+    case "$BACKUP_OWNER_IDS" in [0-9]*:[0-9]*) ;; *) ERROR "No account '${BACKUP_OWNER}' on this host (TIGER_BACKUP_OWNER / SUDO_USER)." ;; esac
+fi
+
+# Same rule as host-setup: refuse before creating anything. The job chmods everything below
+# BACKUP_ROOT and deletes old directories in it.
+if _why="$(tiger_backup_root_unsafe "$BACKUP_ROOT" "${BACKUP_OWNER:-root}" "$BASE_DIR")"; then
+    ERROR "BACKUP_ROOT=${BACKUP_ROOT} is refused: ${_why}. Point BACKUP_ROOT in .env at a directory of its own (default /opt/tigerai/backups)."
+fi
+
 # Create backup directory
 mkdir -p "$BACKUP_PATH"
+
+# 0 = handed over, or nothing to hand over. On an abort the EXIT trap does it, so the
+# operator is never left with a directory it cannot delete.
+OWNER_DONE=0
+give_to_owner() {
+    OWNER_DONE=1
+    if [ -z "$BACKUP_OWNER_IDS" ]; then
+        WARN "No operator known (run as root directly, no SUDO_USER); ${BACKUP_PATH} stays owned by root."
+        return 0
+    fi
+    chown -R "$BACKUP_OWNER_IDS" "$BACKUP_PATH"
+}
+# An abort skips the Result line at the end, so the trap prints one: stdout alone must
+# still tell a failed run from a clean one.
+RESULT_DONE=0
+STOP_SIGNAL=""
+on_exit() {
+    local rc=$?
+    [ "$OWNER_DONE" -eq 1 ] || give_to_owner || true
+    if [ "$RESULT_DONE" -ne 1 ]; then
+        if [ -n "$STOP_SIGNAL" ]; then
+            LOG "Result: FAILED — the backup was interrupted by SIG${STOP_SIGNAL} (exit ${rc}); see the errors on stderr"
+        else
+            LOG "Result: FAILED — the backup stopped early (exit ${rc}); see the errors on stderr"
+        fi
+    fi
+}
+# Without these the EXIT trap sees $? = 0 for a signal; exit with the conventional 128+n.
+on_signal() { STOP_SIGNAL="$1"; exit "$2"; }
+trap on_exit EXIT
+trap 'on_signal TERM 143' TERM
+trap 'on_signal INT 130' INT
 
 # --- 1) PostgreSQL Backup ---
 backup_db() {
     LOG " [1/4] Dumping PostgreSQL Databases..."
     if ! docker ps --format '{{.Names}}' | grep -qx "$PG_CONTAINER"; then
         WARN "PostgreSQL container '$PG_CONTAINER' not running; skipping DB backup. Backup is INCOMPLETE."
-        INCOMPLETE=1
+        INCOMPLETE=1; SKIP_RETENTION="the database was not backed up"
         return
     fi
 
@@ -98,7 +155,7 @@ backup_db() {
     if ! db_list=$(docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d postgres -tAc \
         "SELECT datname FROM pg_database WHERE datistemplate=false AND datname NOT IN ('postgres')"); then
         WARN "Failed to query database list from '$PG_CONTAINER'; skipping DB backup. Backup is INCOMPLETE."
-        INCOMPLETE=1
+        INCOMPLETE=1; SKIP_RETENTION="the database was not backed up"
         return
     fi
 
@@ -117,7 +174,7 @@ backup_db() {
         LOG "  -> globals.sql.gz"
     else
         WARN "pg_dumpall --globals-only failed. Backup is INCOMPLETE."
-        INCOMPLETE=1
+        INCOMPLETE=1; SKIP_RETENTION="a database dump failed"
     fi
 
     local db
@@ -128,13 +185,34 @@ backup_db() {
             LOG "  -> db_${db}.sql.gz"
         else
             WARN "pg_dump failed for database '$db'. Backup is INCOMPLETE."
-            INCOMPLETE=1
+            INCOMPLETE=1; SKIP_RETENTION="a database dump failed"
         fi
     done <<< "$db_list"
     LOG " Database dump completed."
 }
 
 # --- 2) Critical Data Directories ---
+# tar packs a symlink as a link, not what it points to: a data directory moved to another
+# disk and linked back (<BASE_DIR>/qdrant -> /qdrant) would silently be left out. Warn only
+# (the verdict does not change), and not when the target is itself listed in DATA_DIRS.
+warn_external_links() {
+    local root l t e covered
+    root="$(readlink -f -- "$1")"
+    while IFS= read -r -d '' l; do
+        [ -d "$l" ] || continue
+        t="$(readlink -f -- "$l")" || continue
+        case "$t/" in "$root/"*) continue ;; esac
+        covered=0
+        for e in $DATA_DIRS; do
+            e="$(readlink -f -- "$e" 2>/dev/null)" || continue
+            case "$t/" in "$e/"*) covered=1; break ;; esac
+        done
+        [ "$covered" -eq 0 ] || continue
+        WARN "$l -> $t is not backed up; add $t to DATA_DIRS (each entry's basename must be unique)"
+    # -H: a DATA_DIRS entry that is itself a symlink (BASE_DIR -> /data) is scanned too.
+    done < <(find -H "$1" -type l -print0 2>/dev/null)
+}
+
 backup_data_dirs() {
     LOG " [2/4] Backing up Application Data Directories..."
     if [ -z "${DATA_DIRS// /}" ]; then
@@ -155,16 +233,35 @@ backup_data_dirs() {
                 continue
             fi
             seen_names="${seen_names}${name} "
+            warn_external_links "$dir"
             LOG "Packaging $dir..."
             # --sparse: Qdrant's segment files are sparse; without it tar stores every
             # hole as real zero bytes (3.9 MB -> 1.2 GB on restore). Create-side only,
             # so older archives stay inflated — `fallocate --dig-holes` reclaims those.
-            sudo tar --sparse -czf "${BACKUP_PATH}/data_${name}.tar.gz" -C "$dir" .
+            # Collect tar's exit code instead of letting set -e end the run: the nightly
+            # job packs live data, and an abort would skip the remaining directories, the
+            # retention cleanup and the Result line.
+            local tar_rc=0
+            sudo tar --sparse -czf "${BACKUP_PATH}/data_${name}.tar.gz" -C "$dir" . || tar_rc=$?
+            case "$tar_rc" in
+                0) ;;
+                1)
+                    # GNU tar: some files changed while being read; the archive is complete but
+                    # those files may be inconsistent (a running service was writing to them).
+                    WARN "tar reported files that changed while $dir was being read (exit 1); the archive is kept but may be inconsistent — stop the service for a clean copy. Backup is INCOMPLETE."
+                    INCOMPLETE=1 ;;
+                *)
+                    WARN "tar failed for $dir (exit ${tar_rc}); the partial archive is removed and not recorded. Backup is INCOMPLETE."
+                    INCOMPLETE=1; SKIP_RETENTION="tar failed for $dir"
+                    rm -f "${BACKUP_PATH}/data_${name}.tar.gz"
+                    continue ;;
+            esac
             # Record source path so restore returns data to the exact same location
             echo "data_${name}.tar.gz=${dir}" >> "$MANIFEST"
         else
             WARN "Directory '$dir' not found; skipping. Backup is INCOMPLETE."
-            INCOMPLETE=1
+            # A typo or an unmounted data disk: none of today's backups holds that data.
+            INCOMPLETE=1; SKIP_RETENTION="$dir does not exist"
         fi
     done
     LOG " Data directory backup completed."
@@ -172,8 +269,16 @@ backup_data_dirs() {
 
 # --- 3) Retention Policy ---
 cleanup_old_backups() {
+    if [ -n "$SKIP_RETENTION" ]; then
+        WARN " [3/4] skipped retention because ${SKIP_RETENTION}: the older backups are kept."
+        return
+    fi
     LOG " [3/4] Applying Retention Policy (Keeping last $RETENTION_DAYS days)..."
-    find "$BACKUP_ROOT" -maxdepth 1 -type d -mtime +"$RETENTION_DAYS" -exec rm -rf {} +
+    # Only the dated directories this job creates (YYYYMMDD_HHMMSS, see DATE above), only
+    # at the first level, and never BACKUP_ROOT itself.
+    find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d \
+        -name '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]' \
+        -mtime +"$RETENTION_DAYS" -exec rm -rf {} +
     LOG " Cleanup finished."
 }
 
@@ -205,13 +310,15 @@ harden_backup_perms() {
 }
 
 # --- Main Logic ---
-[ "$(id -u)" -ne 0 ] && ERROR "Please run with sudo."
-
 LOG " Starting Full System Backup to ${BACKUP_PATH}..."
 backup_db
 backup_data_dirs
 cleanup_old_backups
 harden_backup_perms
+if ! give_to_owner; then
+    WARN "Cannot hand ${BACKUP_PATH} to ${BACKUP_OWNER}; the operator may be unable to delete it. Backup is INCOMPLETE."
+    INCOMPLETE=1
+fi
 
 if [ "$INCOMPLETE" -eq 1 ]; then
     WARN "Backup finished but is INCOMPLETE — review the warnings above."
@@ -223,6 +330,7 @@ fi
 # 2>/dev/null` swallows every INCOMPLETE warning and leaves only
 # "Backup Location: ..." on screen — it reads as a clean success, with just
 # rc=1 giving it away. Details stay on stderr; rc is still the gate.
+RESULT_DONE=1
 if [ "$INCOMPLETE" -eq 1 ]; then
     LOG "Result: INCOMPLETE — one or more items failed; see the warnings on stderr (exit code 1)"
 else

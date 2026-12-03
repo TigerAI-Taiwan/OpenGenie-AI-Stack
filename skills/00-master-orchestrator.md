@@ -223,7 +223,7 @@ When you receive **"resume deployment"** or **"start fresh installation"** (or a
 ### Quick reference:
 | Situation | Action |
 |---|---|
-| Need to run `sudo bash deploy.sh` | Open Antigravity terminal → paste command |
+| Need to run `sudo bash master-deploy.sh host-setup` (sudo is only for host-setup / system / backup / restore) | Open Antigravity terminal → paste command |
 | Need to enter sudo password | Antigravity terminal handles it interactively |
 | Want the agent to monitor output | Paste results back into the chat |
 
@@ -233,7 +233,7 @@ When you receive **"resume deployment"** or **"start fresh installation"** (or a
 
 | File | Purpose |
 |---|---|
-| `01-deployment-state-machine.md` | Core deployment flow: system → reboot → init → app |
+| `01-deployment-state-machine.md` | Core deployment flow: host-setup (sudo) → reboot → host-setup → init → all (operator, no sudo) |
 | `02-error-recovery-guide.md` | Self-healing strategies for APT, Docker, driver, and port errors |
 | `03-gpu-robustness.md` | Multi-layer hardware detection for NVIDIA / AMD / CPU-only / ARM |
 | `04-full-purge-procedure.md` | Complete stack + Docker wipe for clean reinstall cycles |

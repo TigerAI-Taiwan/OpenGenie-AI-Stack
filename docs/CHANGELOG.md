@@ -1,5 +1,29 @@
 # Changelog
 
+## [v6.0.2] - 2026-12-03
+
+- Lemonade（amd）：新增 `LEMONADE_ALLOWED_ORIGINS`，用主機 IP 開 Lemonade 網頁時寫入不再 403；預設空，與舊版相同。不要設 `*`。
+- Lemonade（amd）：catalog 下載的 Hugging Face cache 改放進 cache volume（`HF_HOME`），重建容器不再消失。
+- [Full Release Note](v6.0.2/RELEASE-NOTE.md)
+
+## [v6.0.1] - 2026-12-03
+
+- 沒有 compose 變更（no compose change; aligns with Open-AI-Stack v6.0.1）：上游把 OpenWebUI 升到 0.13.4，OpenGenie 用浮動 tag `:main`，沒有可移植的 digest。
+- [Full Release Note](v6.0.1/RELEASE-NOTE.md)
+
+## [v6.0.0] - 2026-12-03
+
+- rootless 部署：root 動作收進 `sudo bash master-deploy.sh host-setup [<模組>]`（寫戳記 `/etc/tigerai/host-setup/<模組>`），`init`／`all`／各模組 `deploy.sh` 改由 docker 群組的操作者執行，不再呼叫 sudo。
+- `DEPLOY_STEPS` 不含 Phase 00：`all`＝Phase 01 → 10 再裝排程；`init` 拒絕以 root 執行，驅動未就緒前不跑 advisor。
+- 新增 `03`／`05`／`06`／`08`／`09` 的 `host-setup.sh`，`03-ai-core/lemonade`／`08`／`09` 的 `pre-deploy.sh`；`05`、`06` 的 pre-deploy 加上資料目錄與 host 層檢查。
+- 08：新增每日 02:00 的 root 備份排程 `/etc/cron.d/tigerai-backup`，備份交給操作者；VRAM purge 改裝在操作者的 crontab。
+- 09：tiger-monitor 改成操作者的 `systemd --user` unit；06：`@reboot` 監控改裝在操作者的 crontab。
+- 00：`usermod` 改加 `SUDO_USER`（原本加到 root），Docker 已裝的機器重跑也補得到群組。
+- 新增 `migrations/rootless-migrate.sh`：一次性、可重跑，`--apply` 把舊版 root 擁有的檔案交還操作者。
+- `tiger-deploy.sh` 新增 `host-setup` 入口；無參數時以操作者身分跑 advisor。
+- **破壞性變更**：既有機器要先跑 `rootless-migrate.sh --apply` 與完整的 `host-setup`。升級步驟見 Release Note 的「升級注意」。
+- [Full Release Note](v6.0.0/RELEASE-NOTE.md)
+
 ## [v5.0.1] - 2026-11-16
 
 - 沒有 compose 變更（no compose change; aligns with Open-AI-Stack v5.0.1）：部署內容與 v5.0.0 相同，版號對齊上游。

@@ -3,8 +3,8 @@
 # TigerAI Phase 03 — AI Core pre-deploy (read-only)
 # Path: deployments/compose-stack/03-ai-core/pre-deploy.sh
 #
-# Validates the raw INFERENCE_BACKEND value; never calls docker.
-# Exit codes: 0 all set / 1 something is missing
+# Validates the raw INFERENCE_BACKEND value, then runs lemonade/pre-deploy.sh; never calls docker.
+# Exit codes: 0 all set / 1 something is missing / 2 the check could not run (from lemonade)
 # =====================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -23,3 +23,6 @@ if ! _ib_err="$(tiger_inference_backend_validate "${INFERENCE_BACKEND:-}" "$TIGE
 fi
 printf 'PRE-DEPLOY %s: %d missing\n' "$MOD" "$missing"
 [ "$missing" -eq 0 ] || exit 1
+# The sub-module sources the lib itself, so its module-level .env is lemonade/.env (the same file as its deploy.sh).
+# An invalid INFERENCE_BACKEND already exited above; lemonade checks only when the backend is lemonade.
+exec bash "${SCRIPT_DIR}/lemonade/pre-deploy.sh" "$@"

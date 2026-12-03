@@ -69,16 +69,17 @@ If any target port is already occupied by a host service or external process, th
 
 ### Action C: Orchestrated Deployment Execution
 Always run the deployment steps in order:
-1.  **Driver Install + Hardware Calibration**: `sudo bash master-deploy.sh init`
-    - If no GPU driver is detected: installs driver, prompts reboot, exits. Reboot and re-run `init`.
-    - If driver is already active: runs the hardware advisor (interactive profile selection).
-2.  **Full Stack Deployment**: `sudo bash master-deploy.sh all`
-3.  **Health Verification**: `sudo bash master-deploy.sh test`
+1.  **Host Setup (administrator, root)**: `sudo bash master-deploy.sh host-setup`
+    - Installs the GPU driver and Docker and runs every module's root steps. Exit code 10: the driver was just installed — reboot and re-run `host-setup`.
+    - Run it with sudo from the account that will operate the stack; afterwards that account logs out and back in (docker group).
+2.  **Hardware Calibration (operator, no sudo)**: `bash master-deploy.sh init` (interactive profile selection; refuses to run as root)
+3.  **Full Stack Deployment (operator)**: `bash master-deploy.sh all`
+4.  **Health Verification (operator)**: `bash master-deploy.sh check`
 
 ---
 
 ## 4. Troubleshooting & Self-Healing Workarounds
 *   **GHCR Rate Limits (Denied Pulls)**: If `ghcr.io/open-webui/open-webui` fails with a `denied: denied` response, immediately switch the image to the official Docker Hub equivalent: `openwebui/open-webui:latest` in `.env`.
-*   **Permission Denied**: Project scripts are tracked without the Git executable bit. Always execute using explicit shell wrappers: `sudo bash master-deploy.sh <action>`.
+*   **Permission Denied**: Project scripts are tracked without the Git executable bit. Always execute using explicit shell wrappers: `bash master-deploy.sh <action>` (`sudo bash` only for `host-setup` / `system` / `backup` / `restore`).
 *   **Docker Daemon Inactive**: If Docker fails to respond after driver installation, run `sudo systemctl restart docker` and wait 10 seconds before continuing.
 *   **Port Conflicts**: If a service port is occupied (`port is already allocated`), automatically increment the port setting in `.env` by +1 (e.g. `8080` → `8081`) until an available port is found, then retry deployment.

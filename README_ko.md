@@ -57,28 +57,37 @@ nano .env
 세 개의 예제는 의도적으로 분리되어 있습니다. 플랫폼마다 정의하는 키가 다르며,
 일부 키는 비어 있는 것이 아니라 아예 없어야 합니다.
 
-### 3. 하드웨어 캘리브레이션 (권장)
+### 3. 호스트 설정 (관리자, 호스트당 한 번)
 
 ```bash
-sudo -E bash deployments/tiger-deploy.sh
+# 스택을 운영할 계정에서 sudo로 실행합니다. 그 계정이 운영자(SUDO_USER)가 됩니다
+sudo bash deployments/compose-stack/master-deploy.sh host-setup
 ```
 
-하드웨어를 자동 감지하고 `TIGER_PLATFORM`을 내보낸 뒤,
-튜닝 설정을 `tiger-tuning.env`에 기록합니다.
+GPU 드라이버와 Docker를 설치하고, 운영자를 `docker` 그룹에 추가하며,
+각 모듈의 root 단계(데이터 디렉터리, 일일 백업 작업, 모니터링용 linger)를 실행합니다.
+종료 코드 `10`은 드라이버가 방금 설치되었다는 뜻입니다. 재부팅한 뒤 다시 실행하세요.
+완료 후 `docker` 그룹이 적용되도록 로그아웃했다가 다시 로그인합니다.
+새 호스트에는 아직 드라이버가 없어 플랫폼을 감지하지 못할 수 있습니다. 그럴 때는 직접 지정합니다(예:
+`sudo TIGER_PLATFORM=nvidia bash deployments/compose-stack/master-deploy.sh host-setup`).
 
-### 4. 배포
+### 4. 캘리브레이션과 배포 (운영자, sudo 불필요)
 
 ```bash
-# 전체 배포 (모든 단계)
-sudo -E bash deployments/compose-stack/master-deploy.sh all
+# init = 하드웨어 캘리브레이션(tiger-tuning.env 기록), all = Phase 01 → 10 후 cron 작업 설치
+bash deployments/compose-stack/master-deploy.sh init && bash deployments/compose-stack/master-deploy.sh all
 
 # 개별 단계 배포 —— 플랫폼을 직접 지정해야 합니다
-TIGER_PLATFORM=nvidia sudo -E bash \
+TIGER_PLATFORM=nvidia bash \
   deployments/compose-stack/02-database-postgres-pgadmin/deploy.sh all
 ```
 
 `master-deploy.sh`는 플랫폼을 추측하지 않습니다. `TIGER_PLATFORM`이 설정되지 않으면
 잘못된 GPU 이미지를 받는 것을 막기 위해 오류와 함께 중단합니다.
+
+`bash deployments/tiger-deploy.sh`는 플랫폼을 자동 감지하여 같은 캘리브레이션을 수행합니다
+(관리자 단계는 `sudo bash deployments/tiger-deploy.sh host-setup`). v6.0.0 이전에 root로
+배포한 호스트를 업그레이드하려면 먼저 [docs/v6.0.0/RELEASE-NOTE.md](docs/v6.0.0/RELEASE-NOTE.md)를 따르세요.
 
 ---
 

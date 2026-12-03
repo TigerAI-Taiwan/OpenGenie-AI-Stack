@@ -57,33 +57,42 @@ nano .env
 3 つのサンプルは意図的に分離しています。プラットフォームごとに定義するキーが異なり、
 一部のキーは空ではなく「存在しない」必要があるためです。
 
-### 3. ハードウェアキャリブレーション（推奨）
+### 3. ホストセットアップ（管理者、ホストごとに 1 回）
 
 ```bash
-sudo -E bash deployments/tiger-deploy.sh
+# スタックを操作するアカウントから sudo で実行します。そのアカウントがオペレーター（SUDO_USER）になります
+sudo bash deployments/compose-stack/master-deploy.sh host-setup
 ```
 
-ハードウェアを自動検出し、`TIGER_PLATFORM` をエクスポートして、
-チューニング設定を `tiger-tuning.env` に書き込みます。
+GPU ドライバーと Docker をインストールし、オペレーターを `docker` グループに追加して、
+各モジュールの root 手順（データディレクトリ、毎日のバックアップジョブ、監視用の linger）を実行します。
+終了コード `10` はドライバーをインストールした直後であることを示します。再起動してからもう一度実行してください。
+完了後、`docker` グループを有効にするため一度ログアウトして再ログインします。
+新しいホストではドライバーがまだないためプラットフォームを検出できない場合があります。その場合は明示的に指定します（例：
+`sudo TIGER_PLATFORM=nvidia bash deployments/compose-stack/master-deploy.sh host-setup`）。
 
-### 4. デプロイ
+### 4. キャリブレーションとデプロイ（オペレーター、sudo 不要）
 
 ```bash
-# フルデプロイ（全フェーズ）
-sudo -E bash deployments/compose-stack/master-deploy.sh all
+# init = ハードウェアキャリブレーション（tiger-tuning.env を書き込み）、all = Phase 01 → 10 の後に cron ジョブ
+bash deployments/compose-stack/master-deploy.sh init && bash deployments/compose-stack/master-deploy.sh all
 
 # 個別フェーズのデプロイ —— プラットフォームは自分で指定します
-TIGER_PLATFORM=nvidia sudo -E bash \
+TIGER_PLATFORM=nvidia bash \
   deployments/compose-stack/02-database-postgres-pgadmin/deploy.sh all
 ```
 
 `master-deploy.sh` はプラットフォームを推測しません。`TIGER_PLATFORM` が未設定の場合、
 誤った GPU イメージを取得することを避けるため、エラーで停止します。
 
+`bash deployments/tiger-deploy.sh` はプラットフォームを自動検出して同じキャリブレーションを行います
+（管理者手順は `sudo bash deployments/tiger-deploy.sh host-setup`）。v6.0.0 より前に root で
+デプロイしたホストをアップグレードする場合は、先に [docs/v6.0.0/RELEASE-NOTE.md](docs/v6.0.0/RELEASE-NOTE.md) に従ってください。
+
 ### 5. 検証
 
 ```bash
-sudo -E bash deployments/compose-stack/master-deploy.sh test
+bash deployments/compose-stack/master-deploy.sh check
 ```
 
 ---

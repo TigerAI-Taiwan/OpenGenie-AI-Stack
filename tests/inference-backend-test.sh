@@ -26,6 +26,16 @@ cp -a "$SRC_STACK" "$STACK"
 # Never read a real host's settings.
 find "$STACK" -name '.env' -delete
 rm -f "$STACK/tiger-tuning.env"
+# Since v6.0.0 cron jobs and the monitor unit belong to the operator (a docker-group account):
+# a test operator, and a stack it can write to (rootless-migrate.sh hands it over on a real host).
+chmod 755 "$WORK"
+OP=tigerop
+id -u "$OP" >/dev/null 2>&1 || useradd -m -U -s /bin/bash "$OP"
+OP_HOME="$(getent passwd "$OP" | cut -d: -f6)"
+chown -R "$OP:$OP" "$STACK"
+# Lemonade's MODELS_DIR is created by host-setup 03-ai-core; here it just has to exist.
+export MODELS_DIR="$WORK/models"
+mkdir -p "$MODELS_DIR"
 
 PASS=0
 FAILED=0
@@ -98,14 +108,18 @@ exit 0
 EOF
 # Health check: every endpoint answers 200. Migration: empty root crontab.
 printf '#!/bin/bash\necho 200\n' > "$STUB/curl"
-# crontab: stateful, backed by $STATE/crontab (absent = "no crontab for root", exit 1). `crontab -` reads all
-# of stdin into a temp file BEFORE replacing the state, because the caller's pipeline is still reading it.
+# crontab: stateful; root's is $STATE/crontab, any other account's $STATE/crontab.<user>
+# (absent = "no crontab for <user>", exit 1). `crontab -` reads all of stdin into a temp file
+# BEFORE replacing the state, because the caller's pipeline is still reading it.
 cat > "$STUB/crontab" <<'EOF'
 #!/bin/bash
 S="${TEST_STATE:?}"
+u="$(id -un)"
+[ "${1:-}" = -u ] && { u="$2"; shift 2; }
+f="$S/crontab"; [ "$u" = root ] || f="$S/crontab.$u"
 case "${1:-}" in
-    -l) [ -f "$S/crontab" ] || { echo "no crontab for root" >&2; exit 1; }; cat "$S/crontab" ;;
-    -)  t="$(mktemp)"; cat > "$t"; mv "$t" "$S/crontab" ;;
+    -l) [ -f "$f" ] || { echo "no crontab for $u" >&2; exit 1; }; cat "$f" ;;
+    -)  t="$(mktemp)"; cat > "$t"; mv "$t" "$f"; chmod 666 "$f" ;;
 esac
 EOF
 # next_platform must not guess from the test machine's architecture.
@@ -116,6 +130,7 @@ reset_state() {
     rm -rf "$STATE"
     mkdir -p "$STATE/containers" "$STATE/volumes"
     : > "$STATE/calls"
+    chmod -R 777 "$STATE"
     find "$STACK" -name '.env' -delete
 }
 # add_container <name> <compose project label>
@@ -436,23 +451,29 @@ has "$(calls)" "docker-compose.arm64.yaml" "  arm64 overlay layered"
 section "08-backup-recovery: setup-cron.sh"
 PURGE="$STACK/08-backup-recovery/resource/amd/vram-purge.sh"
 MLOG="$STACK/08-backup-recovery/maintenance.log"
-cron() { env PATH="$STUB:$PATH" TEST_STATE="$STATE" bash "$STACK/08-backup-recovery/resource/_shared/setup-cron.sh" "$@" 2>&1; }
-ctab() { cat "$STATE/crontab" 2>/dev/null; }
+# Run under sudo from the operator (SUDO_USER): the line goes into the operator's crontab, marked # tigerai:vram-purge.
+cron() { env PATH="$STUB:$PATH" TEST_STATE="$STATE" SUDO_USER="$OP" bash "$STACK/08-backup-recovery/resource/_shared/setup-cron.sh" "$@" 2>&1; }
+ctab() { cat "$STATE/crontab.$OP" 2>/dev/null; }
 reset_state
 out="$(cron "$PURGE" lemonade)"; rc=$?
 rc_is "$rc" 0 "fresh host (no crontab): installs"
-has "$(ctab)" "0 5 * * * /bin/bash $PURGE lemonade >> $MLOG 2>&1" "  cron line carries the backend"
+has "$(ctab)" "0 5 * * * /bin/bash $PURGE lemonade >> $MLOG 2>&1 # tigerai:vram-purge" "  cron line carries the backend"
 [ "$(ctab | grep -c vram-purge)" = 1 ] && ok "  exactly one purge line" || bad "  exactly one purge line" "$(ctab)"
 reset_state
-printf '%s\n' "@reboot /usr/bin/true unrelated-job" "0 5 * * * /bin/bash $PURGE >> $MLOG 2>&1" > "$STATE/crontab"
+# The old unmarked line in root's crontab is host-setup's to remove: the install refuses rather than purge twice.
+printf '%s\n' "0 5 * * * /bin/bash $PURGE >> $MLOG 2>&1" > "$STATE/crontab"
 out="$(cron "$PURGE" lemonade)"; rc=$?
-rc_is "$rc" 0 "old line without a backend: replaced"
+rc_is "$rc" 1 "old root line still there: refused"
+has "$out" "host-setup 08-backup-recovery" "  points at host-setup"
+if [ -z "$(ctab)" ]; then ok "  operator crontab untouched"; else bad "  operator crontab untouched" "$(ctab)"; fi
+reset_state
+printf '%s\n' "@reboot /usr/bin/true unrelated-job" > "$STATE/crontab.$OP"
+out="$(cron "$PURGE" lemonade)"; rc=$?
+rc_is "$rc" 0 "operator crontab with another job: installs"
 has "$(ctab)" "$PURGE lemonade >>" "  new line present"
-hasnt "$(ctab)" "$PURGE >>" "  old line gone"
 has "$(ctab)" "unrelated-job" "  unrelated line kept"
 out="$(cron "$PURGE" lemonade)"; rc=$?
 rc_is "$rc" 0 "re-run: succeeds"
-has "$out" "already exists, skipping" "  says it is already installed"
 [ "$(ctab | grep -c vram-purge)" = 1 ] && ok "  still exactly one purge line" || bad "  still exactly one purge line" "$(ctab)"
 out="$(cron "$PURGE" ollama)"; rc=$?
 rc_is "$rc" 0 "backend switched: succeeds"
@@ -484,15 +505,26 @@ exec "$@"
 EOF
 printf '#!/bin/bash\necho "systemctl $*" >> "${TEST_STATE:?}/calls"\n' > "$STUB/systemctl"
 printf '#!/bin/bash\nexit 0\n' > "$STUB/mosquitto_pub"
-chmod +x "$STUB"/*
+chmod 755 "$STUB" "$STUB"/*
+# Since v6.0.0 the unit is the operator's systemd --user unit: the operator needs linger and a
+# running user manager (a socket at <run>/<uid>/systemd/private), both set up by host-setup 09.
 mon() { local be="$1"; shift; env -u TIGER_MONITOR_BACKEND PATH="$STUB:$PATH" TEST_STATE="$STATE" TIGER_MONITOR_BACKEND="$be" \
+    SUDO_USER="$OP" TIGER_LINGER_DIR="$STATE/linger" TIGER_RUN_USER_DIR="$STATE/run" \
     bash "$STACK/09-monitoring-alerting/resource/amd/tiger-monitor.sh" "$@" 2>&1; }
-reset_state
+user_manager() {
+    local d
+    d="$STATE/run/$(id -u "$OP")/systemd"
+    mkdir -p "$STATE/linger" "$d"
+    touch "$STATE/linger/$OP"
+    perl -MSocket -e 'socket(S, PF_UNIX, SOCK_STREAM, 0) or die; bind(S, sockaddr_un($ARGV[0])) or die' "$d/private"
+}
+UNIT="$OP_HOME/.config/systemd/user/tiger-monitor.service"
+reset_state; user_manager; rm -f "$UNIT"
 out="$(mon lemonade install)"; rc=$?
 rc_is "$rc" 0 "install with TIGER_MONITOR_BACKEND=lemonade"
-has "$(cat "$STATE/unit" 2>/dev/null)" "Environment=TIGER_MONITOR_BACKEND=lemonade" "  unit carries the backend"
-order="$(grep -nE '^systemctl (daemon-reload|enable tiger-monitor.service|restart tiger-monitor.service)$' "$STATE/calls" | cut -d: -f2- | tr '\n' '|')"
-[ "$order" = "systemctl daemon-reload|systemctl enable tiger-monitor.service|systemctl restart tiger-monitor.service|" ] \
+has "$(cat "$UNIT" 2>/dev/null)" "Environment=TIGER_MONITOR_BACKEND=lemonade" "  unit carries the backend"
+order="$(grep -nE '^systemctl --user (daemon-reload|enable tiger-monitor.service|restart tiger-monitor.service)$' "$STATE/calls" | cut -d: -f2- | tr '\n' '|')"
+[ "$order" = "systemctl --user daemon-reload|systemctl --user enable tiger-monitor.service|systemctl --user restart tiger-monitor.service|" ] \
     && ok "  systemctl order: daemon-reload -> enable -> restart" || bad "  systemctl order: daemon-reload -> enable -> restart" "$(calls)"
 hasnt "$(calls)" "enable --now" "  no enable --now"
 reset_state
@@ -500,16 +532,19 @@ out="$(mon "" start)"; rc=$?
 rc_is "$rc" 1 "start with an empty TIGER_MONITOR_BACKEND: refused"
 has "$out" "TIGER_MONITOR_BACKEND is empty" "  says the backend is empty"
 hasnt "$out" "Starting unattended monitoring loop" "  the loop never starts"
-reset_state
+reset_state; user_manager
 out="$(mon "" uninstall)"; rc=$?
 rc_is "$rc" 0 "uninstall with an empty TIGER_MONITOR_BACKEND: still works"
-has "$out" "Systemd service removed" "  removal completes"
+has "$out" "systemd service removed" "  removal completes"
+if [ ! -e "$UNIT" ]; then ok "  unit file removed"; else bad "  unit file removed"; fi
 
 # --- 11. 05 pre-deploy: SearXNG secret and sandbox keys --------------------
 section "05-automation-n8n/pre-deploy.sh"
 n8n_env() {
     # base: everything else real, so only the lines under test can be missing
-    printf '%s\n' "N8N_ENCRYPTION_KEY=real-enc-key" "PG_PASS=real-pg-pass" "N8N_DIR=$WORK/n8n" "$@" > "$STACK/.env"
+    # The data directories host-setup 05 creates (owned by the n8n container's 1000:1000).
+    mkdir -p "$WORK/n8n/files"; chown -R 1000:1000 "$WORK/n8n"
+    printf '%s\n' "N8N_ENCRYPTION_KEY=real-enc-key" "PG_PASS=real-pg-pass" "N8N_DIR=$WORK/n8n" "FILES_DIR=$WORK/n8n/files" "$@" > "$STACK/.env"
 }
 n8n_pre() { env -u COMPOSE_PROFILES PATH="$STUB:$PATH" TEST_STATE="$STATE" TIGER_PLATFORM=amd bash "$STACK/05-automation-n8n/pre-deploy.sh" 2>&1; }
 SB="SANDBOX_API_KEYS=k1 SANDBOX_REGISTRATION_TOKEN=k2 SANDBOX_RUNNER_API_KEY=k3"

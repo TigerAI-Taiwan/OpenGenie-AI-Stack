@@ -5,6 +5,8 @@
 #
 # No compose file and no platform entries — see
 # resource/_shared/tiger-monitor.sh for why one shared copy is correct here.
+# The monitor is the operator's systemd --user service: no sudo needed; linger and
+# mosquitto-clients are handled by 09's host-setup.
 # =====================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -21,7 +23,7 @@ ACTION=${1:-all}
 
 case "$ACTION" in
     down)
-        sudo "$MONITOR_SCRIPT" uninstall
+        "$MONITOR_SCRIPT" uninstall
         LOG "Monitoring service removed."
         ;;
     *)
@@ -29,9 +31,7 @@ case "$ACTION" in
         # Environment=; the daemon never re-resolves it.
         tiger_inference_backend_resolve
         LOG "Inference backend: $TIGER_INFERENCE_BACKEND"
-        # -E so TIGER_PLATFORM survives the sudo boundary; the backend goes through
-        # env explicitly so it survives even where sudo's env_reset would drop it.
-        sudo -E env TIGER_MONITOR_BACKEND="$TIGER_INFERENCE_BACKEND" "$MONITOR_SCRIPT" install
+        TIGER_MONITOR_BACKEND="$TIGER_INFERENCE_BACKEND" "$MONITOR_SCRIPT" install
         LOG "Monitoring service deployed and activated."
         ;;
 esac

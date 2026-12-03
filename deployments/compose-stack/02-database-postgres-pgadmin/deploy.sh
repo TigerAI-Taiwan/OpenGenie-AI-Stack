@@ -19,7 +19,7 @@ TIGER_LOG_PREFIX="TigerAI Database"
 source "${SCRIPT_DIR}/../lib/common.sh"
 
 usage() {
-    echo "Usage: sudo $0 {all | postgres | pgadmin | redis | down | restart}"
+    echo "Usage: bash $0 {all | postgres | pgadmin | redis | down | restart}"
     exit 1
 }
 

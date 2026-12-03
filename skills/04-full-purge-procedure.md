@@ -13,7 +13,7 @@ Navigate to the detected stack directory first, then stop all compose services:
 
 ```bash
 cd deployments/<STACK_DIR>
-sudo ./master-deploy.sh clean
+bash ./master-deploy.sh clean
 ```
 
 If `master-deploy.sh clean` fails (Docker daemon is broken), force-remove containers manually:
@@ -53,6 +53,10 @@ done
 Remove the AI Core snap packages and background monitoring services installed by the stack:
 
 ```bash
+# Since v6.0.0 the monitor is the operator's systemd --user unit (run as the operator):
+systemctl --user disable --now tiger-monitor.service 2>/dev/null || true
+rm -f ~/.config/systemd/user/tiger-monitor.service
+# Hosts deployed before v6.0.0 may still have the old root unit:
 sudo systemctl stop tiger-monitor.service 2>/dev/null || true
 sudo systemctl disable tiger-monitor.service 2>/dev/null || true
 sudo rm -f /etc/systemd/system/tiger-monitor.service

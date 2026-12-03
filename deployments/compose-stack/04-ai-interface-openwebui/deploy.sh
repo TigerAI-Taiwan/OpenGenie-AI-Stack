@@ -24,7 +24,7 @@ source "${SCRIPT_DIR}/../lib/common.sh"
 export OWUI_UVICORN_WORKERS="${TIGER_OWUI_UVICORN_WORKERS:-${OWUI_UVICORN_WORKERS:-2}}"
 
 usage() {
-    echo "Usage: sudo $0 {all | openwebui | down | restart}"
+    echo "Usage: bash $0 {all | openwebui | down | restart}"
     exit 1
 }
 
@@ -82,7 +82,7 @@ check_qdrant_api_key() {
 wait_for_redis() {
     local waited=0 status
     docker ps -a --format '{{.Names}}' | grep -qx redis \
-        || ERROR "No redis container - deploy 02-database first: sudo -E bash ${TIGER_STACK_DIR}/02-database-postgres-pgadmin/deploy.sh all"
+        || ERROR "No redis container - deploy 02-database first: bash ${TIGER_STACK_DIR}/02-database-postgres-pgadmin/deploy.sh all"
     until status=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' redis 2>/dev/null) && [ "$status" = "healthy" ]; do
         [ "$waited" -ge 60 ] && ERROR "redis not healthy within 60s (now: ${status:-unknown}) - docker logs redis --tail 50"
         sleep 2
