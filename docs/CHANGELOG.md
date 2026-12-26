@@ -1,5 +1,10 @@
 # Changelog
 
+## [v7.2.1] - 2026-12-26
+
+- `update.sh`：修正網路較慢的主機被誤判為連不到 PyPI 而無法更新；檢查網址改用小頁面 `https://pypi.org/simple/pip/`。
+- [Full Release Note](v7.2.1/RELEASE-NOTE.md)
+
 ## [v7.2.0] - 2026-12-26
 
 - 沒有 compose 變更（no compose change; aligns with Open-AI-Stack v7.2.0）：上游只更新入口頁。從 v6.0.2 直接升級的步驟見 Release Note。
