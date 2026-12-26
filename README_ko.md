@@ -89,6 +89,37 @@ TIGER_PLATFORM=nvidia bash \
 (관리자 단계는 `sudo bash deployments/tiger-deploy.sh host-setup`). v6.0.0 이전에 root로
 배포한 호스트를 업그레이드하려면 먼저 [docs/v6.0.0/RELEASE-NOTE.md](docs/v6.0.0/RELEASE-NOTE.md)를 따르세요.
 
+### 5. 새 릴리스로 업데이트 (운영자, sudo 불필요)
+
+```bash
+# 버전 생략 = 업스트림의 최신 릴리스 태그
+bash deployments/compose-stack/update.sh [vX.Y.Z]
+```
+
+업스트림 저장소에서 릴리스를 가져와 태그가 annotated이고 `main`에 있는지 확인하고,
+현재 커밋을 기록한 뒤 릴리스를 체크아웃하고 `pre-deploy` → `all` → `check`를 차례로 실행합니다.
+추적되는 파일에 수정 사항이 없어야 합니다(`.env`는 추적되지 않으므로 건드리지 않습니다).
+거쳐 가는 모든 버전에 대해 읽어야 할 릴리스 노트를 출력합니다. 중단되면 그 이유와 다음에 실행할 명령을 알려 줍니다:
+
+| 종료 코드 | 의미 | 다음 단계 |
+|:-:|---|---|
+| 0 | 완료 | 헬스 체크 출력을 확인합니다 |
+| 1 | 값이 누락되었거나, 추적되는 파일이 수정되었거나, 배포 / 헬스 체크가 실패함 | 수정한 뒤 `bash deployments/compose-stack/update.sh resume`을 실행합니다(아무것도 변경되지 않았다고 나오면 업데이트를 다시 실행합니다) |
+| 2 | 검사를 실행할 수 없음(상태 파일 손상, 체크아웃 실패) | 메시지를 따릅니다 |
+| 3 | host-setup이 필요한 모듈이 있음 | 관리자가 `sudo bash deployments/compose-stack/update.sh host-setup`을 실행한 뒤 운영자가 `resume`을 실행합니다 |
+| 10 | (root 단계) 드라이버가 설치됨 | 재부팅한 뒤 root 단계를 다시 실행합니다 |
+
+되돌리려면 `bash deployments/compose-stack/update.sh --rollback`을 실행합니다. 마지막 업데이트 이전의 커밋으로 돌아가 다시 배포합니다.
+코드와 이미지만 되돌아가며, 데이터베이스 마이그레이션은 취소되지 않습니다.
+
+호스트는 v6.0.0 이상의 릴리스 태그에 있어야 합니다(`git describe --tags --exact-match`).
+처음에는 설치된 버전에 `update.sh`가 없으므로, 저장소 디렉터리에서 새 릴리스에 포함된 스크립트를 실행합니다:
+
+```bash
+git fetch --tags https://github.com/TigerAI-Taiwan/OpenGenie-AI-Stack.git
+f="$(mktemp)" && git show vX.Y.Z:deployments/compose-stack/update.sh > "$f" && bash "$f" vX.Y.Z; rm -f "$f"
+```
+
 ---
 
 ## 11단계 아키텍처

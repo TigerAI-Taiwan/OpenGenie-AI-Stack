@@ -45,14 +45,15 @@ umask 022
 # (qdrant holds many files, so re-runs on existing hosts do not rescan it).
 # chown -R lands on each directory (MQTT_HOST_DIR comes from .env): check them all first, as
 # written (a symlink to another disk is allowed and left alone), and a real directory also
-# where it resolves to (a parent may be a symlink).
+# where it resolves to (a parent may be a symlink). The operator's home and BASE_DIR itself or
+# above it are refused too; below BASE_DIR is normal.
 while read -r owner _ dir; do
-    if _why="$(tiger_path_unsafe_nofollow "$dir")"; then
+    if _why="$(tiger_path_unsafe_nofollow "$dir" "$OPERATOR")" || _why="$(_tiger_data_root_clash "$dir" 2 "$BASE_DIR")"; then
         ERROR "${dir} is refused: ${_why}; host-setup would chown it recursively. Fix BASE_DIR / MQTT_HOST_DIR in .env and re-run ${MASTER_CMD}"
     fi
     _d="$(realpath -ms -- "$dir")"
     [ -L "$_d" ] && continue
-    if _why="$(tiger_path_unsafe "$_d")"; then
+    if _why="$(tiger_path_unsafe "$_d" "$OPERATOR")"; then
         ERROR "${dir} is refused: ${_why}; host-setup would chown it recursively. Fix BASE_DIR / MQTT_HOST_DIR in .env and re-run ${MASTER_CMD}"
     fi
 done < <(rag_dirs "$OPERATOR")
@@ -88,7 +89,9 @@ fi
 if _why="$(tiger_docling_build_unsafe "$DOCLING_BUILD_DIR" "$BASE_DIR")"; then
     ERROR "DOCLING_BUILD_DIR=${DOCLING_BUILD_DIR} is refused: ${_why}; host-setup would hand its parent to ${OPERATOR}. Use <BASE_DIR>/build/<name> (default <BASE_DIR>/build/docling-serve) or a directory of its own outside BASE_DIR, and re-run ${MASTER_CMD}"
 fi
-parent="$(dirname "$(readlink -m -- "$DOCLING_BUILD_DIR")")"
+# The parent as written, the one pre-deploy.sh / deploy.sh check; when the directory itself is a
+# symlink, its target's parent is left alone.
+parent="$(dirname "$(realpath -ms -- "$DOCLING_BUILD_DIR")")"
 mkdir -p "$parent"
 chown "$OPERATOR":"$OPERATOR" "$parent"
 LOG "06: $parent owner → $OPERATOR (re-run after changing DOCLING_BUILD_DIR: ${MASTER_CMD})"

@@ -1,5 +1,51 @@
 # Changelog
 
+## [v7.2.0] - 2026-12-26
+
+- 沒有 compose 變更（no compose change; aligns with Open-AI-Stack v7.2.0）：上游只更新入口頁。從 v6.0.2 直接升級的步驟見 Release Note。
+- [Full Release Note](v7.2.0/RELEASE-NOTE.md)
+
+## [v7.1.2] - 2026-12-26
+
+- 沒有 compose 變更（no compose change; aligns with Open-AI-Stack v7.1.2）：上游只更換雲端服務的網域，OpenGenie 沒有使用。
+- [Full Release Note](v7.1.2/RELEASE-NOTE.md)
+
+## [v7.1.1] - 2026-12-26
+
+- 沒有 compose 變更（no compose change; aligns with Open-AI-Stack v7.1.1）：上游主要修正 K3s 的更新流程。
+- [Full Release Note](v7.1.1/RELEASE-NOTE.md)
+
+## [v7.1.0] - 2026-12-26
+
+- `05-automation-n8n`：已棄用的 `WEBHOOK_URL` 改為 `N8N_WEBHOOK_URL`，值仍取自 `N8N_URL`。**需要 n8n 2.30.0 以上**，更舊的版本會不報錯地退回 n8n 自組的 webhook 網址；部署前先確認版本。
+- [Full Release Note](v7.1.0/RELEASE-NOTE.md)
+
+## [v7.0.0] - 2026-12-26
+
+- 新增 `update.sh`：一個指令抓取並核對上游 release、檢出，再跑 `pre-deploy` → `all` → `check`；可用 `resume` 接續、`--rollback` 退回（資料庫 migration 不會復原）。
+- 四份 README 新增更新說明；第一次使用要從 repo 目錄執行新版的那一份。
+- 已知問題：06 的 `device_monitor.log` 沒有被 git 忽略，會讓 `update.sh` 的 root 步驟停下，處理方式見 Release Note。
+- 上游的模型管理 API（model-manager）沒有移植。
+- [Full Release Note](v7.0.0/RELEASE-NOTE.md)
+
+## [v6.0.5] - 2026-12-26
+
+- 完整的 `host-setup` 結尾檢查 sshd，沒裝、沒在聽或只聽 loopback 時提醒；不安裝、不影響 exit code。
+- `06`（amd）：docling 拿掉 `HSA_OVERRIDE_GFX_VERSION`，AMD 主機要重新部署 06。
+- [Full Release Note](v6.0.5/RELEASE-NOTE.md)
+
+## [v6.0.4] - 2026-12-26
+
+- 沒有 compose 變更（no compose change; aligns with Open-AI-Stack v6.0.4）：上游只更新入口頁。
+- [Full Release Note](v6.0.4/RELEASE-NOTE.md)
+
+## [v6.0.3] - 2026-12-26
+
+- host-setup 路徑守衛補強：`MODELS_DIR`／`N8N_DIR`／`FILES_DIR`／`MQTT_HOST_DIR` 是操作者家目錄本身、`BASE_DIR` 本身或上層時會被拒絕，**這類機器要先搬資料、改 `.env`**。
+- symlink 指向不安全的目標時，提示不再附 `chown`／`chmod` 指令；`DOCLING_BUILD_DIR` 是 symlink 時改以字面父目錄為準。
+- `MQTT_HOST_DIR` 是 symlink 時，不再建立或檢查底下的 `data`／`log`。
+- [Full Release Note](v6.0.3/RELEASE-NOTE.md)
+
 ## [v6.0.2] - 2026-12-03
 
 - Lemonade（amd）：新增 `LEMONADE_ALLOWED_ORIGINS`，用主機 IP 開 Lemonade 網頁時寫入不再 403；預設空，與舊版相同。不要設 `*`。

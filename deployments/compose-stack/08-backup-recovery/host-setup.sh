@@ -45,7 +45,7 @@ BACKUP_ROOT="${BACKUP_ROOT:-/opt/tigerai/backups}"
 # The backup job makes BACKUP_ROOT 0700 for the operator, chmods everything below it and
 # deletes old first-level directories in it every night: it must be a directory of its own.
 if _why="$(tiger_backup_root_unsafe "$BACKUP_ROOT" "$OPERATOR" "${BASE_DIR:-/home/wrt/TigerAI}")"; then
-    ERROR "BACKUP_ROOT=${BACKUP_ROOT} is refused: ${_why}. The nightly backup makes it 0700, chmods everything below it and deletes old directories in it, so point BACKUP_ROOT in .env at a directory of its own (default /opt/tigerai/backups) and re-run ${MASTER_CMD}"
+    ERROR "BACKUP_ROOT=${BACKUP_ROOT} is refused: ${_why}. The nightly backup makes it 0700, chmods everything below it and deletes old directories in it, so point BACKUP_ROOT in .env at $(tiger_backup_root_hint "$OPERATOR" "${BASE_DIR:-/home/wrt/TigerAI}") and re-run ${MASTER_CMD}"
 fi
 BACKUP_ROOT="$(readlink -m -- "$BACKUP_ROOT")"
 

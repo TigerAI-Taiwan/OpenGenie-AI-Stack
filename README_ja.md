@@ -95,6 +95,37 @@ TIGER_PLATFORM=nvidia bash \
 bash deployments/compose-stack/master-deploy.sh check
 ```
 
+### 6. 新しいリリースへの更新（オペレーター、sudo 不要）
+
+```bash
+# バージョン省略 = アップストリームの最新リリースタグ
+bash deployments/compose-stack/update.sh [vX.Y.Z]
+```
+
+アップストリームのリポジトリからリリースを取得し、タグが annotated で `main` 上にあることを確認し、
+現在のコミットを記録してからリリースをチェックアウトし、`pre-deploy` → `all` → `check` を順に実行します。
+追跡対象ファイルに変更があってはいけません（`.env` は追跡対象外で、変更されません）。
+更新でまたぐすべてのバージョンについて、読むべきリリースノートを表示します。停止したときは、理由と次に実行するコマンドを表示します：
+
+| 終了コード | 意味 | 次の手順 |
+|:-:|---|---|
+| 0 | 完了 | ヘルスチェックの出力を確認する |
+| 1 | 値が不足している、追跡対象ファイルが変更されている、またはデプロイ／ヘルスチェックに失敗した | 修正してから `bash deployments/compose-stack/update.sh resume` を実行する（何も変更されていないと表示された場合は、更新をもう一度実行する） |
+| 2 | チェックを実行できなかった（状態ファイルの破損、チェックアウトの失敗） | メッセージに従う |
+| 3 | host-setup が必要なモジュールがある | 管理者が `sudo bash deployments/compose-stack/update.sh host-setup` を実行し、その後オペレーターが `resume` を実行する |
+| 10 | （root 手順）ドライバーをインストールした | 再起動してから root 手順をもう一度実行する |
+
+元に戻すには `bash deployments/compose-stack/update.sh --rollback` を実行します。前回の更新前のコミットに戻して再デプロイします。
+戻るのはコードとイメージだけで、データベースのマイグレーションは元に戻りません。
+
+ホストは v6.0.0 以降のリリースタグ上にある必要があります（`git describe --tags --exact-match`）。
+初回は、インストール済みのバージョンに `update.sh` がないため、リポジトリのディレクトリで、新しいリリースに含まれるスクリプトを実行します：
+
+```bash
+git fetch --tags https://github.com/TigerAI-Taiwan/OpenGenie-AI-Stack.git
+f="$(mktemp)" && git show vX.Y.Z:deployments/compose-stack/update.sh > "$f" && bash "$f" vX.Y.Z; rm -f "$f"
+```
+
 ---
 
 ## 11 フェーズアーキテクチャ

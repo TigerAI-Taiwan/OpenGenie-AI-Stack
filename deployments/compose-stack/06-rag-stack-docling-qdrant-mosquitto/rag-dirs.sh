@@ -25,7 +25,10 @@ rag_dirs() {
     printf '%s %s %s\n' \
         1001:1001 1001:1001 "$BASE_DIR/docling" \
         "$1:$1" '*' "$BASE_DIR/qdrant" \
-        1883:1883 1883:1883 "$MQTT_HOST_DIR" \
+        1883:1883 1883:1883 "$MQTT_HOST_DIR"
+    # When MQTT_HOST_DIR is a symlink the operator owns its target: do not create, chown or check data / log below it.
+    [ -L "$(realpath -ms -- "$MQTT_HOST_DIR")" ] && return 0
+    printf '%s %s %s\n' \
         1883:1883 1883:1883 "$MQTT_HOST_DIR/data" \
         1883:1883 1883:1883 "$MQTT_HOST_DIR/log"
 }
