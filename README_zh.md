@@ -86,6 +86,32 @@ TIGER_PLATFORM=nvidia bash \
 bash deployments/compose-stack/master-deploy.sh check
 ```
 
+### 6. 更新到新版本（操作者，不需 sudo）
+
+```bash
+# 不帶版本＝上游最新的 release tag
+bash deployments/compose-stack/update.sh [vX.Y.Z]
+```
+
+它會從上游 repo 抓取該版本、確認 tag 是 annotated 且位於 `main` 上、記錄目前的 commit、檢出該版本，然後依序執行 `pre-deploy` → `all` → `check`。已追蹤的檔案不能有修改（`.env` 沒有被追蹤，不會被動到）。它會列出跨過的每個版本要閱讀的 release note。停下時會說明原因與下一步要執行的指令：
+
+| 回傳碼 | 意義 | 下一步 |
+|:-:|---|---|
+| 0 | 完成 | 閱讀健康檢查的輸出 |
+| 1 | 缺少設定值、已追蹤的檔案有修改，或部署／健康檢查失敗 | 修正後執行 `bash deployments/compose-stack/update.sh resume`（若訊息說明沒有變更任何東西，則重新執行更新） |
+| 2 | 有檢查無法執行（狀態檔損毀、檢出失敗） | 依訊息處理 |
+| 3 | 有模組需要 host-setup | 管理員執行 `sudo bash deployments/compose-stack/update.sh host-setup`，然後操作者執行 `resume` |
+| 10 | （root 步驟）驅動剛裝好 | 重新開機後再執行一次 root 步驟 |
+
+要退回：`bash deployments/compose-stack/update.sh --rollback` 會回到上次更新前的 commit 並重新部署。只有程式與 image 會退回，資料庫 migration 不會復原。
+
+主機必須停在 v6.0.0 以上的 release tag（`git describe --tags --exact-match`）。第一次更新時，已安裝的版本還沒有 `update.sh`，請在 repo 目錄執行新版本的那一份：
+
+```bash
+git fetch --tags https://github.com/TigerAI-Taiwan/OpenGenie-AI-Stack.git
+f="$(mktemp)" && git show vX.Y.Z:deployments/compose-stack/update.sh > "$f" && bash "$f" vX.Y.Z; rm -f "$f"
+```
+
 ---
 
 ## 11 層級架構

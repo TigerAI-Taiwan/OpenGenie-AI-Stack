@@ -161,13 +161,15 @@ if [ -n "$MIG_PLATFORM" ] && [ "$MIG_PLATFORM" != amd ]; then
     row SKIP "DOCLING_BUILD_DIR: only AMD builds Docling locally (platform ${MIG_PLATFORM}); not checked, like 06's host-setup"
 elif [ -z "$DOCLING_BUILD_DIR" ] || [ "${DOCLING_BUILD_DIR#/}" = "$DOCLING_BUILD_DIR" ]; then
     row CONFLICT "DOCLING_BUILD_DIR is not an absolute path ('${DOCLING_BUILD_DIR}')"; pending=1
-elif _d="$(phys "$DOCLING_BUILD_DIR")"; _why="$(tiger_docling_build_unsafe "$_d" "${DATA_BASES[@]}")"; then
+elif _d="$(phys "$DOCLING_BUILD_DIR")"; _why="$(tiger_docling_build_unsafe "$DOCLING_BUILD_DIR" "${DATA_BASES[@]}")"; then
     row CONFLICT "DOCLING_BUILD_DIR=${DOCLING_BUILD_DIR} (physical ${_d}): ${_why}; not chown-ing (use <BASE_DIR>/build/<name> or a directory of its own)"; pending=1
 else
+    # The parent as written (same as 06's host-setup), before DOCLING_BUILD_DIR becomes physical.
+    _lp="$(phys "$(dirname "$(realpath -ms -- "$DOCLING_BUILD_DIR")")")"
     DOCLING_BUILD_DIR="$_d"
     chown_root "docling build directory" "$DOCLING_BUILD_DIR"
     # The parent itself only: the operator must be able to recreate the build directory in it.
-    chown_root "docling build parent" "$(dirname "$DOCLING_BUILD_DIR")" -maxdepth 0
+    chown_root "docling build parent" "$_lp" -maxdepth 0
 fi
 _r="$(phys "$BACKUP_ROOT")"
 if [ "${BACKUP_ROOT#/}" = "$BACKUP_ROOT" ]; then

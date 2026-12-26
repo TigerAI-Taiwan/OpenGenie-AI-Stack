@@ -290,6 +290,32 @@ done
 for p in "$BASE/docling-serve" "$BASE/build" "$BASE" "$WORK" /opt/docling-serve /var/lib/docling/x /srv/aa/..; do
     has "$(db "$p")" "rc=0" "docling build guard refuses $p"
 done
+mkdir -p /mnt/t/dlsrc; ln -sfn /mnt/t/dlsrc /opt/dl-link
+has "$(db /opt/dl-link)" "its parent /opt:" "docling build guard checks the parent as written of a symlink"
+rm -f /opt/dl-link
+
+# The suggested default is refused too when it lies inside BASE_DIR.
+bh() { hs_lib as_root "tiger_backup_root_hint $OP $1"; }
+has "$(bh "$BASE")" "(default /opt/tigerai/backups)" "backup-root hint suggests the default"
+has "$(bh /opt/tigerai)" "the default /opt/tigerai/backups cannot be used here" "  but not when it is refused on this host"
+
+# A symlink to an unsafe target must not come with a chown command to paste.
+mkdir -p "$WORK/nf"
+for p in /models /etc "$OP_HOME"; do
+    ln -sfn "$p" "$WORK/nf/unsafe"
+    out="$(hs_lib as_root "tiger_dir_link_note $WORK/nf/unsafe 4242:4242")"
+    has "$out" "must not be handed to a service account" "symlink to $p: says it is unsafe"
+    hasnt "$out" "sudo" "  and prints no command"
+done
+
+# sshd reminder; ss / dpkg-query / sshd are shell functions here.
+sm() { hs_lib as_root "dpkg-query() { printf '%s' '$1'; }; sshd() { echo 'port $3'; }; ss() { printf 'H\nLISTEN 0 1 %s x\n' '$2'; }; tiger_sshd_missing; echo \"rc=\$?\""; }
+I="install ok installed"
+has "$(sm "" 0.0.0.0:22 22)" "openssh-server is not installed" "sshd reminder: not installed"
+for p in 0.0.0.0:22 '[::]:22' '*:22'; do has "$(sm "$I" "$p" 22)" "rc=1" "  none when listening on $p"; done
+has "$(sm "$I" 0.0.0.0:2222 2222)" "rc=1" "  none on the port sshd -T reports"
+for p in 127.0.0.1:22 '[::1]:22'; do has "$(sm "$I" "$p" 22)" "sshd listens on loopback only" "  loopback only: $p"; done
+has "$(sm "$I" 0.0.0.0:80 22)" "no sshd is listening on TCP" "  nothing on the ssh port"
 
 # Data directories that host-setup chowns: normalised without following a symlink.
 mkdir -p "$WORK/nf"; ln -sfn /models "$WORK/nf/models"
@@ -413,6 +439,7 @@ reset_state
 touch "$STATE/driver_ready"
 out="$(as_root bash "$M" host-setup)"; rc=$?
 rc_is "$rc" 0 "driver ready -> exit 0" "$out"
+has "$out" "openssh-server is not installed" "  full host-setup ends with the sshd reminder"
 yes_ '[ "$(cat "$STATE/stamps/00-system-setup-gpu-driver-and-docker")" = 2 ]' "  Phase 00 stamp = its HOST_SETUP_VERSION (2)"
 yes_ '[ "$(cat "$STATE/stamps/05-automation-n8n")" = 1 ]' "  05 stamped with 1"
 yes_ '[ "$(cat "$STATE/stamps/09-monitoring-alerting")" = 4 ]' "  09 stamped with 4"
@@ -551,18 +578,26 @@ for p in /srv /var/spool/models /srv/aa/.. /etc/models; do
     has "$out" "MODELS_DIR=$p is refused" "  says why"
 done
 yes_ '[ "$(stat -c %U /srv)" = root ] && [ ! -e /var/spool/models ] && [ ! -e /etc/models ]' "  nothing created or handed over"
+# The operator's home, BASE_DIR itself or above it: the whole tree would be handed over.
+for p in "$OP_HOME" "$BASE" "$WORK"; do
+    has "$(as_root env INFERENCE_BACKEND=lemonade MODELS_DIR="$p" bash "$L/host-setup.sh")" "MODELS_DIR=$p is refused" "host-setup: MODELS_DIR=$p is refused"
+    for v in N8N_DIR FILES_DIR; do
+        has "$(as_root env "$v=$p" bash "$STACK/05-automation-n8n/host-setup.sh")" "$v=$p is refused" "  $v too"
+    done
+    has "$(as_root env MQTT_HOST_DIR="$p" bash "$STACK/06-rag-stack-docling-qdrant-mosquitto/host-setup.sh")" "$p is refused" "  MQTT_HOST_DIR too"
+done
 # MODELS_DIR a symlink to another disk: host-setup leaves the target alone and says what to do.
-mkdir -p /models; chown root:root /models; chmod 755 /models; ln -sfn /models "$BASE/models-l"
+mkdir -p /mnt/t/models; chown root:root /mnt/t/models; chmod 755 /mnt/t/models; ln -sfn /mnt/t/models "$BASE/models-l"
 out="$(as_root env INFERENCE_BACKEND=lemonade MODELS_DIR="$BASE/models-l" bash "$L/host-setup.sh")"; rc=$?
-rc_is "$rc" 0 "host-setup: MODELS_DIR=<BASE>/models-l -> /models passes" "$out"
-yes_ '[ "$(stat -c %U:%a /models)" = root:755 ]' "  leaves the target alone"
-has "$out" "chown the target yourself: sudo chown -R $OP:$OP /models" "  says to chown the target by hand"
+rc_is "$rc" 0 "host-setup: MODELS_DIR=<BASE>/models-l -> /mnt/t/models passes" "$out"
+yes_ '[ "$(stat -c %U:%a /mnt/t/models)" = root:755 ]' "  leaves the target alone"
+has "$out" "chown the target yourself: sudo chown -R $OP:$OP /mnt/t/models" "  says to chown the target by hand"
 out="$(as_op env INFERENCE_BACKEND=lemonade MODELS_DIR="$BASE/models-l" bash "$L/lemonade/pre-deploy.sh")"; rc=$?
 rc_is "$rc" 1 "lemonade pre-deploy: symlinked MODELS_DIR with the wrong target owner -> 1"
-has "$out" "$BASE/models-l is a symlink to /models" "  says it is a symlink"
-has "$out" "sudo chown -R $OP:$OP /models" "  with the chown hint"
+has "$out" "$BASE/models-l is a symlink to /mnt/t/models" "  says it is a symlink"
+has "$out" "sudo chown -R $OP:$OP /mnt/t/models" "  with the chown hint"
 hasnt "$out" "master-deploy.sh host-setup 03-ai-core" "  instead of pointing at host-setup"
-chown "$OP:$OP" /models
+chown "$OP:$OP" /mnt/t/models
 out="$(as_op env INFERENCE_BACKEND=lemonade MODELS_DIR="$BASE/models-l" bash "$L/lemonade/pre-deploy.sh")"; rc=$?
 rc_is "$rc" 0 "lemonade pre-deploy: symlinked MODELS_DIR with the right target owner -> 0" "$out"
 out="$(as_root env INFERENCE_BACKEND=lemonade MODELS_DIR="$BASE/models-l" bash "$L/host-setup.sh")"
@@ -707,23 +742,25 @@ out="$(as_root env MQTT_HOST_DIR=/var/lib/mosq bash "$R/host-setup.sh")"; rc=$?
 rc_is "$rc" 1 "host-setup: MQTT_HOST_DIR=/var/lib/mosq stops"
 has "$out" "/var/lib/mosq is refused" "  says why"
 yes_ '[ ! -e /var/lib/mosq ]' "  nothing created"
-# Data dirs that are symlinks to top-level mounts: passes, targets untouched.
-mkdir -p /qdrant /dl; chown root:root /qdrant /dl; chmod 755 /qdrant /dl
+# Data dirs that are symlinks to another disk: passes, targets untouched.
+mkdir -p /qdrant /mnt/t/dl; chown root:root /qdrant /mnt/t/dl; chmod 755 /qdrant /mnt/t/dl
 mv "$BASE/qdrant" "$BASE/qdrant-keep"; mv "$BASE/docling" "$BASE/docling-keep"
-ln -s /qdrant "$BASE/qdrant"; ln -s /dl "$BASE/docling"
+ln -s /qdrant "$BASE/qdrant"; ln -s /mnt/t/dl "$BASE/docling"
 out="$(as_root bash "$R/host-setup.sh")"; rc=$?
-rc_is "$rc" 0 "host-setup: <BASE>/qdrant -> /qdrant and <BASE>/docling -> /dl pass" "$out"
-yes_ '[ "$(stat -c %U:%a /qdrant)" = root:755 ] && [ "$(stat -c %U:%a /dl)" = root:755 ]' "  targets untouched"
-has "$out" "chown the target yourself: sudo chown -R 1001:1001 /dl" "  warns about the docling target's owner"
+rc_is "$rc" 0 "host-setup: <BASE>/qdrant -> /qdrant and <BASE>/docling -> /mnt/t/dl pass" "$out"
+yes_ '[ "$(stat -c %U:%a /qdrant)" = root:755 ] && [ "$(stat -c %U:%a /mnt/t/dl)" = root:755 ]' "  targets untouched"
+has "$out" "chown the target yourself: sudo chown -R 1001:1001 /mnt/t/dl" "  warns about the docling target's owner"
 hasnt "$out" "/qdrant, owned by" "  no warning for qdrant (owner not checked)"
 rm "$BASE/qdrant" "$BASE/docling"; mv "$BASE/qdrant-keep" "$BASE/qdrant"; mv "$BASE/docling-keep" "$BASE/docling"
-# MQTT_HOST_DIR a symlink to a 1883:1883 700 directory: data/ and log/ are there, the operator
-# just cannot traverse it.
-mkdir -p /mq/data /mq/log; chown -R 1883:1883 /mq; chmod 700 /mq; ln -sfn /mq "$BASE/mqlink"
+# MQTT_HOST_DIR a symlink: the operator owns its target, so data/ and log/ below it are neither
+# created nor checked (here the operator cannot even traverse it).
+mkdir -p /mq; chown 1883:1883 /mq; chmod 700 /mq; ln -sfn /mq "$BASE/mqlink"
+out="$(as_root env MQTT_HOST_DIR="$BASE/mqlink" bash "$R/host-setup.sh")"; rc=$?
+rc_is "$rc" 0 "host-setup: MQTT_HOST_DIR=<BASE>/mqlink -> /mq passes" "$out"
+yes_ '[ -z "$(ls -A /mq)" ] && [ "$(stat -c %u:%g:%a /mq)" = 1883:1883:700 ]' "  creates nothing below the target and leaves it alone"
 out="$(as_op env MQTT_HOST_DIR="$BASE/mqlink" bash "$R/pre-deploy.sh")"
-has "$out" "operator $OP cannot traverse /mq (1883:1883 700)" "06 pre-deploy: operator cannot traverse the MQTT symlink target"
-has "$out" "sudo chmod o+x /mq" "  with the chmod hint"
-hasnt "$out" "$BASE/mqlink/data does not exist" "  instead of 'does not exist'"
+has "$out" "PRE-DEPLOY 06-rag-stack:" "06 pre-deploy: symlinked MQTT_HOST_DIR, checks run to the end"
+hasnt "$out" "$BASE/mqlink" "  and report nothing about it or data / log below it"
 rm -f "$BASE/mqlink"
 # Symlink targets on a disk whose mount point the operator cannot traverse (/mnt/disk root 700):
 # the targets exist with the right owners, so all three pre-deploys must say chmod, not

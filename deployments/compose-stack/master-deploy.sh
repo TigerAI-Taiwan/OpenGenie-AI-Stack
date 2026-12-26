@@ -12,6 +12,7 @@
 #   sudo bash master-deploy.sh host-setup [<module> [args...]]   administrator; root steps
 #   bash master-deploy.sh init && bash master-deploy.sh all      operator (docker group)
 #   (or called by deployments/tiger-deploy.sh, which detects the hardware and exports TIGER_PLATFORM)
+#   Updating an existing host to a new release: bash update.sh [vX.Y.Z] (see its header)
 # =====================================================================
 
 # --- 0) 平台判定（必須在 source lib 之前，lib 會驗證這個變數）---------------
@@ -141,6 +142,7 @@ usage() {
     echo "  clean  : Stop and remove all Compose managed containers"
     echo ""
     echo "  Platform: $TIGER_PLATFORM (override with TIGER_PLATFORM=...)"
+    echo "  Update to a new release: bash $(dirname "$0")/update.sh [vX.Y.Z]  (resume | --rollback)"
 }
 
 # --- 3) 資料根目錄 -----------------------------------------------------------
@@ -339,7 +341,7 @@ reboot_required() {
 
 host_setup() {
     # A trailing slash from tab completion (08-backup-recovery/) names the same module.
-    local mod="${1%/}" f rc=0
+    local mod="${1%/}" f rc=0 why
     TIGER_HOST_SETUP_OPERATOR="$(tiger_host_setup_operator)" \
         || ERROR "Cannot tell the operator account (SUDO_USER is empty or root) — log in as the operator and use sudo; do not log in as root directly."
     export TIGER_HOST_SETUP_OPERATOR
@@ -352,6 +354,19 @@ host_setup() {
                 [ -f "$f" ] || continue
                 run_host_setup_module "$(basename "$(dirname "$f")")"
             done
+            # A reminder only: installs nothing and never fails host-setup.
+            if why="$(tiger_sshd_missing)"; then
+                case "$why" in
+                    # Loopback only: reinstalling does not help, ListenAddress has to change. The text matches tiger_sshd_missing's output.
+                    "sshd listens on loopback only"*)
+                        WARN "${why} — nobody can log in remotely when something breaks. Set ListenAddress in /etc/ssh/sshd_config (or sshd_config.d/*.conf) to an external address or delete it, then apply:"
+                        WARN "  started by ssh.socket (default on Ubuntu 22.10+): sudo systemctl daemon-reload && sudo systemctl restart ssh.socket"
+                        WARN "  otherwise: sudo systemctl restart ssh" ;;
+                    *)
+                        WARN "${why} — remote maintenance and WebSSH both need sshd. Install and enable it:"
+                        WARN "  sudo apt install -y openssh-server && sudo systemctl enable --now ssh" ;;
+                esac
+            fi
         fi
     else
         _tiger_host_setup_mod_ok "$mod" && [ -f "$SCRIPT_DIR/$mod/host-setup.sh" ] \

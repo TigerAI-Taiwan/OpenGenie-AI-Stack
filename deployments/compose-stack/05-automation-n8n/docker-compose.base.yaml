@@ -40,7 +40,8 @@ services:
       - N8N_DEFAULT_BINARY_DATA_MODE=filesystem
       - OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS=true
       - N8N_EDITOR_BASE_URL=${N8N_URL:-http://localhost:5678}
-      - WEBHOOK_URL=${N8N_URL:-http://localhost:5678}
+      # Needs n8n >= 2.30.0; the old name WEBHOOK_URL is deprecated since 2.35.0.
+      - N8N_WEBHOOK_URL=${N8N_URL:-http://localhost:5678}
       - N8N_DIAGNOSTICS_ENABLED=false
       - N8N_SECURE_COOKIE=false
       - N8N_METRICS=${N8N_METRICS:-true}

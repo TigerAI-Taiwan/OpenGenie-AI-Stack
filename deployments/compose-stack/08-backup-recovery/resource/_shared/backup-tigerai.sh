@@ -101,7 +101,7 @@ fi
 # Same rule as host-setup: refuse before creating anything. The job chmods everything below
 # BACKUP_ROOT and deletes old directories in it.
 if _why="$(tiger_backup_root_unsafe "$BACKUP_ROOT" "${BACKUP_OWNER:-root}" "$BASE_DIR")"; then
-    ERROR "BACKUP_ROOT=${BACKUP_ROOT} is refused: ${_why}. Point BACKUP_ROOT in .env at a directory of its own (default /opt/tigerai/backups)."
+    ERROR "BACKUP_ROOT=${BACKUP_ROOT} is refused: ${_why}. Point BACKUP_ROOT in .env at $(tiger_backup_root_hint "${BACKUP_OWNER:-root}" "$BASE_DIR")."
 fi
 
 # Create backup directory

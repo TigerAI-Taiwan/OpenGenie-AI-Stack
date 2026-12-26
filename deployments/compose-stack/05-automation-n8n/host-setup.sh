@@ -38,17 +38,19 @@ case "$OPERATOR" in ''|root) ERROR "Cannot tell the operator account (TIGER_HOST
 # (N8N_DIR=/srv/aa/.. is /srv).
 # A symlink (last component) to another disk is allowed and left alone, as the old deploy
 # did; a real directory is also checked where it resolves to (a parent may be a symlink).
+# The operator's home and BASE_DIR itself or above it are refused too; below BASE_DIR is normal.
+_base="${BASE_DIR:-/home/wrt/TigerAI}"
 _links=" "
 for _v in N8N_DIR FILES_DIR; do
     _raw="${!_v}"
-    if _why="$(tiger_path_unsafe_nofollow "$_raw")"; then
+    if _why="$(tiger_path_unsafe_nofollow "$_raw" "$OPERATOR")" || _why="$(_tiger_data_root_clash "$_raw" 2 "$_base")"; then
         ERROR "${_v}=${_raw} is refused: ${_why}; host-setup would hand it and everything in it to uid 1000. Point ${_v} in .env at a directory of its own and re-run ${MASTER_CMD}"
     fi
     printf -v "$_v" '%s' "$(realpath -ms -- "$_raw")"
     if _note="$(tiger_dir_link_note "${!_v}" 1000:1000)"; then
         [ -z "$_note" ] || WARN "05: ${_note}"
         _links="${_links}${_v} "
-    elif _why="$(tiger_path_unsafe "${!_v}")"; then
+    elif _why="$(tiger_path_unsafe "${!_v}" "$OPERATOR")"; then
         ERROR "${_v}=${_raw} is refused: ${_why}; host-setup would hand it and everything in it to uid 1000. Point ${_v} in .env at a directory of its own and re-run ${MASTER_CMD}"
     fi
 done

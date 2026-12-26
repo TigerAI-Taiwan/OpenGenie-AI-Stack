@@ -50,7 +50,9 @@ BASE_DIR=${BASE_DIR:-/home/wrt/TigerAI}
 _refuse() {
     ERROR "MODELS_DIR=${MODELS_DIR} is refused: $1; host-setup would hand it and everything in it to ${OPERATOR}. Point MODELS_DIR in .env at a directory of its own (default /home/wrt/TigerAI/models) and re-run ${MASTER_CMD}"
 }
-if _why="$(tiger_path_unsafe_nofollow "$MODELS_DIR")"; then _refuse "$_why"; fi
+# The operator's home and BASE_DIR itself or above it are refused too (the whole tree would be
+# handed over); below BASE_DIR is the normal place.
+if _why="$(tiger_path_unsafe_nofollow "$MODELS_DIR" "$OPERATOR")" || _why="$(_tiger_data_root_clash "$MODELS_DIR" 2 "$BASE_DIR")"; then _refuse "$_why"; fi
 _raw="$MODELS_DIR"
 MODELS_DIR="$(realpath -ms -- "$MODELS_DIR")"
 if _note="$(tiger_dir_link_note "$MODELS_DIR" "$OPERATOR:$OPERATOR")"; then
@@ -58,7 +60,7 @@ if _note="$(tiger_dir_link_note "$MODELS_DIR" "$OPERATOR:$OPERATOR")"; then
     LOG "03: ${MODELS_DIR} is a symlink; host-setup leaves it and its target alone."
     exit 0
 fi
-if _why="$(tiger_path_unsafe "$MODELS_DIR")"; then MODELS_DIR="$_raw"; _refuse "$_why"; fi
+if _why="$(tiger_path_unsafe "$MODELS_DIR" "$OPERATOR")"; then MODELS_DIR="$_raw"; _refuse "$_why"; fi
 # BASE_DIR's owner is set by the stack-level host-setup; creating it here would make it root-owned.
 case "$MODELS_DIR" in
     "$BASE_DIR"/*) [ -d "$BASE_DIR" ] || ERROR "$BASE_DIR does not exist: run the full sudo bash ${TIGER_STACK_DIR}/master-deploy.sh host-setup first" ;;

@@ -97,6 +97,40 @@ administrator step). Upgrading a host deployed as root before v6.0.0: follow
 bash deployments/compose-stack/master-deploy.sh check
 ```
 
+### 6. Update to a new release (operator, no sudo)
+
+```bash
+# No version = the latest release tag upstream
+bash deployments/compose-stack/update.sh [vX.Y.Z]
+```
+
+It fetches the release from the upstream repo, checks that the tag is annotated
+and on `main`, records the current commit, checks out the release, then runs
+`pre-deploy` → `all` → `check`. Tracked files must be unmodified (`.env` is not
+tracked and is left alone). It prints the release notes to read for every version
+it crosses. When it stops it says why and what to run next:
+
+| Exit | Meaning | Next |
+|:-:|---|---|
+| 0 | Done | Read the health check output |
+| 1 | A value is missing, a tracked file is modified, or deploy / health check failed | Fix it, then `bash deployments/compose-stack/update.sh resume` (or run the update again if it says nothing changed) |
+| 2 | A check could not run (corrupt state file, checkout failed) | Follow the message |
+| 3 | A module needs host-setup | Administrator: `sudo bash deployments/compose-stack/update.sh host-setup`, then the operator runs `resume` |
+| 10 | (root step) driver installed | Reboot and re-run the root step |
+
+To go back: `bash deployments/compose-stack/update.sh --rollback` returns to the
+commit before the last update and redeploys. Only code and images go back;
+database migrations are not undone.
+
+The host must be on a release tag (`git describe --tags --exact-match`) of
+v6.0.0 or later. The first time, the installed version has no `update.sh`; run
+the new release's copy from the repo directory:
+
+```bash
+git fetch --tags https://github.com/TigerAI-Taiwan/OpenGenie-AI-Stack.git
+f="$(mktemp)" && git show vX.Y.Z:deployments/compose-stack/update.sh > "$f" && bash "$f" vX.Y.Z; rm -f "$f"
+```
+
 ---
 
 ## 11-Phase Architecture

@@ -42,10 +42,17 @@
 #   tiger_backup_root_unsafe <path> <operator> <base dir>...
 #                                                 tiger_path_unsafe, plus: a BASE_DIR, above or below one, or
 #                                                 any account's home (uid >= 1000, and the operator) or above one
-#   tiger_docling_build_unsafe <dir> <base dir>...  the Docling build directory and its parent: neither may be
-#                                                 unsafe, a BASE_DIR or above one, or below one outside <base>/build/
+#   tiger_docling_build_unsafe <dir> <base dir>...  the Docling build directory and its parent (as written and
+#                                                 physical): none may be unsafe, a BASE_DIR or above one, or
+#                                                 below one outside <base>/build/
+#   tiger_backup_root_hint <operator> <base dir>...  what to suggest when BACKUP_ROOT is refused (not the
+#                                                 default when the default is refused on this host too)
 #   tiger_path_blocked_parent <operator> <path>   0 and "dir<TAB>owner mode<TAB>chmod argument" for the first
 #                                                 parent the operator cannot traverse; 1 when all pass
+#
+# sshd reminder (end of a full host-setup):
+#   tiger_sshd_missing                            0 and the reason on stdout when openssh-server is not installed, or no
+#                                                 sshd listens on TCP or only on loopback; 1 when fine or unknown
 # =====================================================================
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
@@ -365,10 +372,13 @@ _tiger_path_rules() {
 tiger_dir_link_note() {
     local d="$1" want="$2" t fmt='%u:%g' have
     [ -L "$d" ] || return 1
-    t="$(readlink -f -- "$d" 2>/dev/null)" || t="$(readlink -- "$d")"
+    # -m: also gives an absolute path for a relative link or a target that is missing or
+    # not traversable (readlink -f fails there).
+    t="$(readlink -m -- "$d")"
     if [ ! -d "$d" ]; then
         # The target may exist behind a directory the caller (the operator, in pre-deploy)
         # cannot traverse: then the fix is chmod, not creating it.
+        _tiger_link_target_unsafe_note "$d" "$t" && return 0
         tiger_dir_blocked_note "${SUDO_USER:-$(id -un)}" "$d" && return 0
         echo "$d is a symlink to ${t}, which is not a directory; host-setup does not follow symlinks: create the target yourself"
         return 0
@@ -376,7 +386,17 @@ tiger_dir_link_note() {
     case "$want" in '*') return 0 ;; *[!0-9:]*) fmt='%U:%G' ;; esac
     have="$(stat -L -c "$fmt" "$d")"
     [ "$have" = "$want" ] && return 0
+    _tiger_link_target_unsafe_note "$d" "$t" && return 0
     echo "$d is a symlink to $t, owned by $have; host-setup does not follow symlinks; chown the target yourself: sudo chown -R $want $t"
+}
+
+# When the target itself is unsafe, print no chown / chmod / create command: pasted as is, it
+# would change a system directory, a home or the whole data root.
+_tiger_link_target_unsafe_note() {
+    local why
+    why="$(tiger_path_unsafe "$2" "${SUDO_USER:-$(id -un)}")" \
+        || why="$(_tiger_data_root_clash "$2" 2 "${BASE_DIR:-/home/wrt/TigerAI}")" || return 1
+    echo "$1 goes through a symlink to $2, which must not be handed to a service account: ${why}; point the setting at a directory of its own"
 }
 
 # tiger_dir_blocked_note <operator> <dir>: when <dir> goes through a symlink and the operator cannot
@@ -386,6 +406,7 @@ tiger_dir_blocked_note() {
     local op="$1" d r blk bd bp bf
     d="$(realpath -ms -- "$2")"; r="$(readlink -m -- "$2")"
     [ "$d" != "$r" ] || return 1
+    _tiger_link_target_unsafe_note "$d" "$r" && return 0
     blk="$(tiger_path_blocked_parent "$op" "$r")" || return 1
     IFS=$'\t' read -r bd _ bf <<<"$blk"
     # Numeric: container uids (1000, 1001, 1883) often have no name on the host.
@@ -393,9 +414,9 @@ tiger_dir_blocked_note() {
     echo "$d goes through a symlink to $r, and operator $op cannot traverse $bd ($bp); host-setup does not change modes through a symlink: once you have confirmed it can be relaxed, run: sudo chmod $bf $bd"
 }
 
-# _tiger_data_root_clash <path> <allow build/> <base dir>...: the reason when <path> is a BASE_DIR,
-# above one, or below one (below <base>/build/ is allowed when <allow build/> is 1). Data roots
-# hold files owned by container uids, and a backup inside one would back itself up.
+# _tiger_data_root_clash <path> <allow below> <base dir>...: the reason when <path> is a BASE_DIR,
+# above one, or below one (<allow below>: 0 nothing, 1 only <base>/build/, 2 anything below,
+# for data directories). Data roots hold files owned by container uids, and a backup inside one would back itself up.
 _tiger_data_root_clash() {
     local p b allow="$2"
     p="$(readlink -m -- "$1")"; shift 2
@@ -403,6 +424,7 @@ _tiger_data_root_clash() {
         [ -n "$b" ] || continue
         b="$(readlink -m -- "$b")"
         case "$b/" in "$p/"*) echo "it is BASE_DIR ${b} or above it"; return 0 ;; esac
+        [ "$allow" != 2 ] || continue
         # <base>/build itself is allowed too: it is the default Docling build directory's parent.
         if [ "$allow" = 1 ]; then case "$p/" in "$b/build/"*) continue ;; esac; fi
         case "$p/" in "$b/"*) echo "it is inside BASE_DIR ${b}"; return 0 ;; esac
@@ -426,17 +448,33 @@ tiger_backup_root_unsafe() {
     return 1
 }
 
+# What to suggest when BACKUP_ROOT is refused; the default may be refused on this host too.
+tiger_backup_root_hint() {
+    local op="$1" why
+    shift
+    if why="$(tiger_backup_root_unsafe /opt/tigerai/backups "$op" "$@")"; then
+        echo "a directory of its own outside BASE_DIR, not a home or a system directory (the default /opt/tigerai/backups cannot be used here: ${why})"
+    else
+        echo "a directory of its own (default /opt/tigerai/backups)"
+    fi
+}
+
 tiger_docling_build_unsafe() {
-    local d par why
+    local d par lpar p why
     case "$1" in /*) ;; *) echo "it is not an absolute path"; return 0 ;; esac
-    d="$(readlink -m -- "$1")"; par="$(dirname "$d")"; shift
-    # deploy.sh removes and re-clones the directory; its parent is handed to the operator.
+    d="$(readlink -m -- "$1")"; par="$(dirname "$d")"
+    lpar="$(dirname "$(realpath -ms -- "$1")")"; shift
+    # deploy.sh removes and re-clones the directory. The parent as written is handed to the
+    # operator (the one pre-deploy and deploy.sh check); when the directory is a symlink, its
+    # target's parent is checked too.
     if why="$(tiger_path_unsafe "$d")" || why="$(_tiger_data_root_clash "$d" 1 "$@")"; then
         echo "$why"; return 0
     fi
-    if why="$(tiger_path_unsafe "$par")" || why="$(_tiger_data_root_clash "$par" 1 "$@")"; then
-        echo "its parent ${par}: ${why}"; return 0
-    fi
+    for p in "$lpar" "$par"; do
+        if why="$(tiger_path_unsafe "$p")" || why="$(_tiger_data_root_clash "$p" 1 "$@")"; then
+            echo "its parent ${p}: ${why}"; return 0
+        fi
+    done
     return 1
 }
 
@@ -458,4 +496,39 @@ tiger_path_blocked_parent() {
         return 0
     done
     return 1
+}
+
+# ── sshd reminder (end of a full host-setup) ──────────────────────────────────
+# 0 = remind, reason on stdout; 1 = fine or unknown (no dpkg-query / ss: that check is skipped,
+# host-setup is never stopped).
+tiger_sshd_missing() {
+    local st out ports p a h lo=""
+    if command -v dpkg-query >/dev/null 2>&1; then
+        st="$(dpkg-query -W -f='${Status}' openssh-server 2>/dev/null || true)"
+        case "$st" in
+            *" installed") ;;
+            *) echo "openssh-server is not installed"; return 0 ;;
+        esac
+    fi
+    command -v ss >/dev/null 2>&1 || return 1
+    out="$(ss -tln 2>/dev/null)" || return 1
+    # Only sshd -T shows Port=2222 and a port inside ListenAddress; when it fails (no host key,
+    # broken config, no sshd) fall back to grep.
+    ports="$(sshd -T 2>/dev/null | awk '$1=="port" {print $2} $1=="listenaddress" {n=split($2,f,":"); print f[n]}' || true)"
+    [ -n "$ports" ] || ports="$(grep -hiE '^[[:space:]]*Port[[:space:]]+[0-9]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null \
+        | awk '{print $2}' || true)"
+    # 22 always counts: when ssh.socket (Ubuntu 22.10+) overrides the port, sshd's config is wrong.
+    ports="$( { echo 22; printf '%s\n' "$ports"; } | grep -E '^[0-9]+$' | sort -un | tr '\n' ' ')"
+    while read -r a; do
+        p="${a##*:}"; h="${a%:*}"; h="${h%%\%*}"
+        case " $ports" in *" $p "*) ;; *) continue ;; esac
+        # Loopback only cannot be reached remotely, so it does not count.
+        case "$h" in 127.*|'[::1]') lo="${lo} ${a}" ;; *) return 1 ;; esac
+    done < <(printf '%s\n' "$out" | awk 'NR>1 {print $4}')
+    if [ -n "$lo" ]; then
+        echo "sshd listens on loopback only (${lo# }) and cannot be reached remotely"
+    else
+        echo "no sshd is listening on TCP (port ${ports% })"
+    fi
+    return 0
 }

@@ -42,7 +42,7 @@ need_hs=0
 # Same rule as host-setup and the nightly job; re-running host-setup would only be refused, so fix .env.
 if _why="$(tiger_backup_root_unsafe "$BACKUP_ROOT" "$OPERATOR" "${BASE_DIR:-/home/wrt/TigerAI}")"; then
     missing=$((missing + 1))
-    printf '[MISSING] %s/BACKUP_ROOT — %s is refused: %s; point BACKUP_ROOT in .env at a directory of its own (default /opt/tigerai/backups)\n' "$MOD" "$BACKUP_ROOT" "$_why"
+    printf '[MISSING] %s/BACKUP_ROOT — %s is refused: %s; point BACKUP_ROOT in .env at %s\n' "$MOD" "$BACKUP_ROOT" "$_why" "$(tiger_backup_root_hint "$OPERATOR" "${BASE_DIR:-/home/wrt/TigerAI}")"
 elif _blk="$(tiger_path_blocked_parent "$OPERATOR" "$BACKUP_ROOT")"; then
     IFS=$'\t' read -r _d _perm _fix <<<"$_blk"
     missing=$((missing + 1))

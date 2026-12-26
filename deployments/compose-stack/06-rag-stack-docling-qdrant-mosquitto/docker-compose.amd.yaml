@@ -7,7 +7,7 @@
 #      (/dev/kfd + /dev/dri) plus read-only mounts of the host's DRI drivers
 #      and Vulkan ICD manifests, not nvidia's deploy.resources.reservations.
 #   2. qdrant image: the AMD GPU build.
-#   3. docling: HSA_OVERRIDE_GFX_VERSION and OMP_NUM_THREADS, amd only.
+#   3. docling: OMP_NUM_THREADS, amd only.
 #   4. MQTT_IMAGE compatibility — the amd stack used that name where the
 #      others used MOSQUITTO_IMAGE.
 #
@@ -30,8 +30,6 @@ services:
       - /usr/lib/x86_64-linux-gnu/dri:/usr/lib/x86_64-linux-gnu/dri:ro
       - /usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro
     environment:
-      # Reports a supported GFX version to ROCm for cards it does not know.
-      - HSA_OVERRIDE_GFX_VERSION=12.0.0
       - OMP_NUM_THREADS=40
 
   qdrant:
