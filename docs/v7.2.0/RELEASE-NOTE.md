@@ -18,6 +18,8 @@
 
 從 v6.0.2 升級：
 
+> 已知問題：本版的 `update.sh` 在網路較慢的主機會停在 `Cannot reach https://pypi.org/simple/`。下面第 3 步的指令也一樣，請直接更新到 [v7.2.1](https://github.com/TigerAI-Taiwan/OpenGenie-AI-Stack/blob/main/docs/v7.2.1/RELEASE-NOTE.md)。
+
 1. 確認 `.env` 的 `MODELS_DIR`、`N8N_DIR`、`FILES_DIR`、`MQTT_HOST_DIR` 不是操作者家目錄本身，也不是 `BASE_DIR` 本身或上層。是的話先搬資料、改 `.env`。
 2. 執行 `docker exec n8n-main n8n --version`。低於 2.30.0 時先備份，再重拉 n8n image。
 3. 以操作者身分在 repo 目錄執行（v6.0.2 還沒有 `update.sh`，所以第一次要這樣跑）：

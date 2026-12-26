@@ -21,7 +21,8 @@ UPD_URL="${TIGER_UPDATE_URL:-https://github.com/TigerAI-Taiwan/OpenGenie-AI-Stac
 # Kept apart from refs/remotes: the operator's origin may be a fork.
 UPD_MAIN_REF="refs/tigerai-update/main"
 UPD_STAMP_DIR="${TIGER_HOST_SETUP_STAMP_DIR:-/etc/tigerai/host-setup}"
-UPD_NET_URLS=(https://registry-1.docker.io/v2/ https://pypi.org/simple/ https://ghcr.io/v2/)
+# One small page: the full /simple/ index is about 50 MB and times out on slower links.
+UPD_NET_URLS=(https://registry-1.docker.io/v2/ https://pypi.org/simple/pip/ https://ghcr.io/v2/)
 
 upd_log()  { printf '[OpenGenie update] %s\n' "$*" >&2; }
 upd_warn() { printf '[OpenGenie update WARN] %s\n' "$*" >&2; }
